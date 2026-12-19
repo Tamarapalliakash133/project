@@ -12,11 +12,11 @@ from models.business import Business, PhoneNumber
 from models.call import Call
 from schemas.order import OrderCreate, OrderItemIn
 from services.audio_handler import (
+    VoiceActivityDetector,
     chunk_pcm,
     convert_audio_to_exotel_pcm,
     decode_exotel_media,
     encode_exotel_media,
-    has_speech,
     pcm16_to_wav,
 )
 from services.order_service import create_order_idempotent, serialize_order
@@ -86,7 +86,7 @@ async def exotel_media_websocket(websocket: WebSocket):
     target_sample_rate = 8000
     outbound_seq = 0
     ignore_audio_until = 0.0
-    pcm_buffer = bytearray()
+    vad = VoiceActivityDetector(sample_rate=target_sample_rate)
     history = []
     order_state = {"items": []}
     started_at = datetime.now(timezone.utc)
@@ -112,6 +112,7 @@ async def exotel_media_websocket(websocket: WebSocket):
                         target_sample_rate = int(media_format["sample_rate"])
                     except (TypeError, ValueError):
                         target_sample_rate = 8000
+                vad.set_sample_rate(target_sample_rate)
 
                 db = SessionLocal()
                 try:
@@ -181,7 +182,7 @@ async def exotel_media_websocket(websocket: WebSocket):
 
             elif event == "mark":
                 # Exotel finished playing a TTS segment; clear any echo captured during playback
-                pcm_buffer.clear()
+                vad.reset()
 
             elif event == "media":
                 if time.monotonic() < ignore_audio_until:
@@ -189,16 +190,13 @@ async def exotel_media_websocket(websocket: WebSocket):
 
                 media_obj = msg.get("media") or {}
                 payload_b64 = media_obj.get("payload")
-                if payload_b64:
-                    pcm_buffer.extend(decode_exotel_media(payload_b64))
+                if not payload_b64:
+                    continue
 
-                # Process utterance every ~2.5 seconds (target_sample_rate * 2 bytes/sample * 2.5s)
-                if len(pcm_buffer) >= int(target_sample_rate * 2 * 2.5):
-                    raw_pcm = bytes(pcm_buffer)
-                    pcm_buffer.clear()
-                    if not has_speech(raw_pcm):
-                        continue
-                    wav_bytes = pcm16_to_wav(raw_pcm, sample_rate=target_sample_rate)
+                pcm_chunk = decode_exotel_media(payload_b64)
+                utterance_pcm = vad.process_chunk(pcm_chunk)
+                if utterance_pcm is not None:
+                    wav_bytes = pcm16_to_wav(utterance_pcm, sample_rate=target_sample_rate)
 
                     db = SessionLocal()
                     try:

@@ -249,3 +249,36 @@ def test_tts_json_base64_and_invalid_extraction():
         json={"ok": True, "data": {"transcript": "yes I want Paneer Tikka"}},
     )
     assert VoiceAgentAdapter._extract_stt_transcript(stt_wrapped) == "yes I want Paneer Tikka"
+
+
+def test_vad_endpointing():
+    import struct
+    from services.audio_handler import VoiceActivityDetector
+
+    vad = VoiceActivityDetector(
+        sample_rate=8000,
+        speech_threshold=200,
+        min_speech_ms=200,
+        endpoint_silence_ms=400,
+        pre_roll_ms=100,
+    )
+    # 100ms chunk = 800 samples = 1600 bytes
+    silent_chunk = b"\x00\x00" * 800
+    voiced_chunk = struct.pack("<800h", *([1500] * 800))
+
+    # Silence should not trigger an utterance
+    for _ in range(5):
+        assert vad.process_chunk(silent_chunk) is None
+
+    # 300ms of speech should not emit yet until trailing silence
+    for _ in range(3):
+        assert vad.process_chunk(voiced_chunk) is None
+
+    # 400ms of trailing silence should trigger end-of-utterance
+    emitted = None
+    for _ in range(4):
+        res = vad.process_chunk(silent_chunk)
+        if res is not None:
+            emitted = res
+    assert emitted is not None
+    assert len(emitted) > len(voiced_chunk)

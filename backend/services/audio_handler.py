@@ -110,3 +110,96 @@ def has_speech(pcm_bytes: bytes, min_avg_amp: int = 120) -> bool:
     samples = struct.unpack(f"<{n_samples}h", pcm_bytes[: n_samples * 2])
     avg_amp = sum(abs(s) for s in samples) / n_samples
     return avg_amp >= min_avg_amp
+
+
+class VoiceActivityDetector:
+    """
+    Streaming energy-based Voice Activity Detector (VAD) with pre-roll and
+    silence endpointing for 16-bit signed little-endian mono PCM.
+    """
+
+    def __init__(
+        self,
+        sample_rate: int = 8000,
+        speech_threshold: int = 220,
+        min_speech_ms: int = 200,
+        endpoint_silence_ms: int = 700,
+        pre_roll_ms: int = 300,
+        max_utterance_ms: int = 10000,
+    ) -> None:
+        self.sample_rate = sample_rate
+        self.bytes_per_ms = (sample_rate * 2) / 1000.0
+        self.speech_threshold = speech_threshold
+        self.min_speech_bytes = int(min_speech_ms * self.bytes_per_ms)
+        self.endpoint_silence_bytes = int(endpoint_silence_ms * self.bytes_per_ms)
+        self.pre_roll_bytes = int(pre_roll_ms * self.bytes_per_ms)
+        self.max_utterance_bytes = int(max_utterance_ms * self.bytes_per_ms)
+
+        self.in_speech = False
+        self.speech_bytes_count = 0
+        self.silence_bytes_count = 0
+        self.pre_roll = bytearray()
+        self.utterance = bytearray()
+
+    def reset(self) -> None:
+        self.in_speech = False
+        self.speech_bytes_count = 0
+        self.silence_bytes_count = 0
+        self.pre_roll.clear()
+        self.utterance.clear()
+
+    def set_sample_rate(self, sample_rate: int) -> None:
+        if sample_rate != self.sample_rate and sample_rate > 0:
+            self.sample_rate = sample_rate
+            self.bytes_per_ms = (sample_rate * 2) / 1000.0
+            self.min_speech_bytes = int(200 * self.bytes_per_ms)
+            self.endpoint_silence_bytes = int(700 * self.bytes_per_ms)
+            self.pre_roll_bytes = int(300 * self.bytes_per_ms)
+            self.max_utterance_bytes = int(10000 * self.bytes_per_ms)
+
+    def process_chunk(self, pcm_chunk: bytes) -> Optional[bytes]:
+        """
+        Feed an incoming PCM chunk. Returns a complete utterance (bytes) when
+        the caller finishes speaking (endpoint detected), otherwise None.
+        """
+        if not pcm_chunk:
+            return None
+
+        is_voiced = has_speech(pcm_chunk, min_avg_amp=self.speech_threshold)
+
+        if not self.in_speech:
+            if is_voiced:
+                self.speech_bytes_count += len(pcm_chunk)
+                self.utterance.extend(pcm_chunk)
+                if self.speech_bytes_count >= self.min_speech_bytes:
+                    # Transition to active speech, prepending pre-roll so first syllable isn't clipped
+                    self.in_speech = True
+                    self.silence_bytes_count = 0
+                    combined = bytearray(self.pre_roll)
+                    combined.extend(self.utterance)
+                    self.utterance = combined
+                    self.pre_roll.clear()
+            else:
+                self.speech_bytes_count = 0
+                self.utterance.clear()
+                self.pre_roll.extend(pcm_chunk)
+                if len(self.pre_roll) > self.pre_roll_bytes:
+                    del self.pre_roll[: len(self.pre_roll) - self.pre_roll_bytes]
+            return None
+
+        # Currently in active speech
+        self.utterance.extend(pcm_chunk)
+        if is_voiced:
+            self.silence_bytes_count = 0
+        else:
+            self.silence_bytes_count += len(pcm_chunk)
+
+        if (
+            self.silence_bytes_count >= self.endpoint_silence_bytes
+            or len(self.utterance) >= self.max_utterance_bytes
+        ):
+            completed = bytes(self.utterance)
+            self.reset()
+            return completed
+
+        return None
