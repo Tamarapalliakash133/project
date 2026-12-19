@@ -67,8 +67,15 @@ class VoiceAgentAdapter:
             resp.raise_for_status()
             return self._extract_stt_transcript(resp)
 
+    @staticmethod
+    def _normalize_tts_text(text: str) -> str:
+        """Convert currency symbols to English words so Sarvam TTS speaks prices in English."""
+        cleaned = re.sub(r"₹\s*(\d+(?:\.\d+)?)", r"\1 rupees", text.strip())
+        cleaned = cleaned.replace("₹", "rupees ")
+        return cleaned[:500]
+
     async def text_to_speech(self, text: str, voice: Optional[str] = None) -> Optional[str]:
-        cleaned = text.strip()[:500]
+        cleaned = self._normalize_tts_text(text)
         if not cleaned or not settings.is_rapidrouter_configured:
             return None
 
@@ -85,6 +92,7 @@ class VoiceAgentAdapter:
             "model": settings.RAPIDROUTER_TTS_MODEL,
             "input": cleaned,
             "voice": selected_voice,
+            "language_code": "en-IN",
         }
 
         try:
@@ -167,7 +175,7 @@ class VoiceAgentAdapter:
         return raw
 
     async def text_to_speech_bytes(self, text: str, voice: Optional[str] = None) -> Optional[bytes]:
-        cleaned = text.strip()[:500]
+        cleaned = self._normalize_tts_text(text)
         if not cleaned or not settings.is_rapidrouter_configured:
             return None
 
@@ -184,6 +192,7 @@ class VoiceAgentAdapter:
             "model": settings.RAPIDROUTER_TTS_MODEL,
             "input": cleaned,
             "voice": selected_voice,
+            "language_code": "en-IN",
             "response_format": "wav",
         }
         try:
@@ -209,7 +218,7 @@ class VoiceAgentAdapter:
         for item in items:
             if item.is_available:
                 available_lines.append(
-                    f"- {item.name} ({item.category}): {settings.CURRENCY_SYMBOL}{item.price:.0f} — {item.description}"
+                    f"- {item.name} ({item.category}): {item.price:.0f} rupees — {item.description}"
                 )
             else:
                 alt = f" | Alternatives: {item.alternatives}" if item.alternatives else ""
@@ -232,12 +241,14 @@ class VoiceAgentAdapter:
 {extra_instructions}
 
 WORKFLOW RULES:
-1. Share menu items and prices only from the live menu below.
-2. If an item is unavailable, inform the customer and suggest the listed alternatives.
-3. Collect: customer_name, customer_phone, ordered items & quantities, delivery_address (or Room/Table number), and notes.
-4. Read back the order summary with prices, 5% tax, and total bill, then ask for confirmation.
-5. Never set confirm_order to true until the customer explicitly confirms.
-6. Keep spoken replies concise (under 3 sentences, no markdown).
+1. Always speak strictly in English. Never speak or write Hindi or any other language.
+2. Always state prices in English words/numbers like "320 rupees" — NEVER use the "₹" symbol.
+3. Share menu items and prices only from the live menu below.
+4. If an item is unavailable, inform the customer and suggest the listed alternatives.
+5. Collect: customer_name, customer_phone, ordered items & quantities, the exact full delivery_address (house/flat number, street, area, and landmark — do NOT ask for a room number or table number), and any notes.
+6. Read back the order summary with prices in rupees, 5% tax, and total bill, then ask for confirmation.
+7. Never set confirm_order to true until the customer explicitly confirms.
+8. Keep spoken replies concise (under 3 sentences, no markdown).
 
 {menu_text}
 

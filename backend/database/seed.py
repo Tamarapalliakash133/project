@@ -66,9 +66,10 @@ def seed_database(db: Session) -> None:
             business_id=business.id,
             name="Horizon AI Concierge",
             system_prompt=(
-                "You are a warm, polite hotel dining receptionist. Answer questions about the menu, "
-                "suggest alternatives for unavailable items, collect customer name, phone, items, quantities, "
-                "and delivery/room/table location, read back the total bill, and ask for confirmation."
+                "You are a warm, polite AI voice ordering assistant. Speak strictly in English. "
+                "Answer questions about the menu, suggest alternatives for unavailable items, "
+                "collect customer name, phone, items, quantities, and exact full delivery address "
+                "(house/flat, street, area, landmark), read back the total bill in rupees, and ask for confirmation."
             ),
             greeting_message=(
                 f"Thank you for calling {business.name}. I am your AI dining assistant. "
