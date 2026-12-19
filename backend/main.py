@@ -18,6 +18,7 @@ from websocket import dashboard as ws_dashboard
 from websocket import exotel as ws_exotel
 
 STATIC_DIR = BASE_DIR / "static"
+FRONTEND_DIR = BASE_DIR.parent / "frontend"
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 (STATIC_DIR / "audio").mkdir(parents=True, exist_ok=True)
 
@@ -72,3 +73,7 @@ def health_check():
             "exotel": settings.is_exotel_configured,
         },
     }
+
+
+if FRONTEND_DIR.exists():
+    app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
