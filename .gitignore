@@ -1,0 +1,27 @@
+# Environment & Secrets
+.env
+*.env.local
+backend/.env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Databases & Generated Audio
+*.db
+*.sqlite
+*.sqlite3
+backend/static/audio/*.mp3
+backend/static/audio/*.wav
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+.vite/
+
+# OS / Editor
+.DS_Store
+Thumbs.db

@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hotel AI Voice Ordering &amp; Management Dashboard</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand-badge">AI</div>
+      <div>
+        <h1 id="hotel-name">The Grand Horizon Hotel</h1>
+        <p class="subtitle">Voice Ordering &amp; Kitchen Management System</p>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <div class="integration-pills" id="integration-pills">
+        <span class="pill pill-muted" id="pill-gemini">Gemini Flash</span>
+        <span class="pill pill-muted" id="pill-sarvam">Sarvam AI</span>
+        <span class="pill pill-muted" id="pill-exotel">Exotel</span>
+      </div>
+
+      <div class="ws-status" id="ws-status">
+        <span class="dot dot-connecting"></span>
+        <span id="ws-status-text">Connecting...</span>
+      </div>
+
+      <button class="btn btn-primary" id="open-simulator-btn">
+        Simulate AI Call
+      </button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- KPI Summary -->
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <span class="kpi-label">Total Orders</span>
+        <strong class="kpi-value" id="stat-total">0</strong>
+      </div>
+      <div class="kpi-card kpi-pending">
+        <span class="kpi-label">Pending</span>
+        <strong class="kpi-value" id="stat-pending">0</strong>
+      </div>
+      <div class="kpi-card kpi-preparing">
+        <span class="kpi-label">Preparing</span>
+        <strong class="kpi-value" id="stat-kitchen">0</strong>
+      </div>
+      <div class="kpi-card kpi-ready">
+        <span class="kpi-label">Ready</span>
+        <strong class="kpi-value" id="stat-ready">0</strong>
+      </div>
+      <div class="kpi-card kpi-completed">
+        <span class="kpi-label">Completed</span>
+        <strong class="kpi-value" id="stat-completed">0</strong>
+      </div>
+      <div class="kpi-card kpi-revenue">
+        <span class="kpi-label">Total Revenue</span>
+        <strong class="kpi-value" id="stat-revenue">₹0</strong>
+      </div>
+    </section>
+
+    <!-- View Tabs -->
+    <div class="view-tabs">
+      <button class="tab-btn active" data-tab="orders-view">Live Orders</button>
+      <button class="tab-btn" data-tab="menu-view">Menu &amp; Availability</button>
+    </div>
+
+    <!-- Orders View -->
+    <section id="orders-view" class="tab-panel active">
+      <div class="toolbar">
+        <div class="filter-pills" id="status-filters">
+          <button class="filter-btn active" data-status="All">All</button>
+          <button class="filter-btn" data-status="Pending">Pending</button>
+          <button class="filter-btn" data-status="Preparing">Preparing</button>
+          <button class="filter-btn" data-status="Ready">Ready</button>
+          <button class="filter-btn" data-status="Completed">Completed</button>
+        </div>
+
+        <div class="search-box">
+          <input
+            type="text"
+            id="order-search"
+            placeholder="Search order #, customer, phone, room/table..."
+          />
+        </div>
+      </div>
+
+      <div id="orders-grid" class="orders-grid">
+        <div class="empty-state">Loading orders...</div>
+      </div>
+    </section>
+
+    <!-- Menu View -->
+    <section id="menu-view" class="tab-panel">
+      <div class="toolbar">
+        <p class="menu-hint">
+          Toggle item availability below. Unavailable items are immediately blocked from new orders, and the AI receptionist will suggest alternatives.
+        </p>
+      </div>
+      <div id="menu-grid" class="menu-grid">
+        <div class="empty-state">Loading menu...</div>
+      </div>
+    </section>
+  </main>
+
+  <!-- AI Voice Call Simulator Modal -->
+  <div id="simulator-modal" class="modal hidden">
+    <div class="modal-backdrop" id="simulator-backdrop"></div>
+    <div class="modal-content">
+      <div class="modal-header">
+        <div>
+          <h2>AI Voice Receptionist Simulator</h2>
+          <p class="subtitle">Test Gemini Flash + Sarvam AI + Live Order Sync</p>
+        </div>
+        <button class="btn-icon" id="close-simulator-btn" title="Close">&times;</button>
+      </div>
+
+      <div class="sim-caller-bar">
+        <label>
+          Caller Phone:
+          <input type="text" id="sim-phone" value="+919876543210" />
+        </label>
+        <button class="btn btn-secondary btn-sm" id="sim-reset-btn">New Call</button>
+      </div>
+
+      <div id="sim-chat" class="sim-chat"></div>
+
+      <div id="sim-state-preview" class="sim-state-preview">
+        <strong>Collected Order Draft:</strong> <span id="sim-state-text">Waiting for customer...</span>
+      </div>
+
+      <form id="sim-form" class="sim-form">
+        <input
+          type="text"
+          id="sim-input"
+          placeholder="Say something like: Hi, I want 2 Paneer Tikka and 1 Garlic Naan for Room 205..."
+          autocomplete="off"
+          required
+        />
+        <button type="submit" class="btn btn-primary" id="sim-send-btn">Send</button>
+      </form>
+      <audio id="sim-audio" class="hidden"></audio>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

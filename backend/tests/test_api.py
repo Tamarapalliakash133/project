@@ -1,0 +1,170 @@
+import os
+import sys
+from pathlib import Path
+
+os.environ["DATABASE_URL"] = "sqlite:///./test_voiceorder.db"
+
+BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+
+import pytest
+from fastapi.testclient import TestClient
+
+from core.config import settings
+from database.connection import engine
+from main import app
+
+settings.RAPIDROUTER_API_KEY = ""
+
+
+@pytest.fixture(scope="module")
+def client():
+    db_file = Path("test_voiceorder.db")
+    if db_file.exists():
+        db_file.unlink()
+    with TestClient(app) as c:
+        yield c
+    engine.dispose()
+    if db_file.exists():
+        db_file.unlink()
+
+
+def test_health(client):
+    r = client.get("/api/v1/health")
+    assert r.status_code == 200
+    assert r.json()["status"] == "ok"
+
+
+def test_menu_crud(client):
+    r = client.get("/api/v1/menu")
+    assert r.status_code == 200
+    assert len(r.json()) >= 20
+
+    cats = client.get("/api/v1/menu/categories")
+    assert cats.status_code == 200
+    assert "Starters" in cats.json()
+
+    created = client.post(
+        "/api/v1/menu",
+        json={
+            "name": "Truffle Fries",
+            "category": "Starters",
+            "description": "Crispy fries with truffle oil",
+            "price": 250.0,
+            "is_available": True,
+        },
+    )
+    assert created.status_code == 201
+    item_id = created.json()["id"]
+
+    patched = client.patch(f"/api/v1/menu/{item_id}", json={"is_available": False})
+    assert patched.status_code == 200
+    assert patched.json()["is_available"] is False
+
+    deleted = client.delete(f"/api/v1/menu/{item_id}")
+    assert deleted.status_code == 204
+
+
+def test_order_idempotency_and_status_updates(client):
+    payload = {
+        "customer_name": "Ananya",
+        "customer_phone": "+919876543210",
+        "delivery_address": "Room 402",
+        "idempotency_key": "idem-order-1",
+        "items": [{"item_name": "Paneer Tikka", "quantity": 2}],
+    }
+    r1 = client.post("/api/v1/orders", json=payload)
+    assert r1.status_code == 201
+    order_id = r1.json()["id"]
+    assert r1.json()["subtotal"] == 640.0
+
+    # Duplicate idempotency key returns same order
+    r2 = client.post("/api/v1/orders", json=payload)
+    assert r2.status_code == 201
+    assert r2.json()["id"] == order_id
+
+    for st in ["Confirmed", "Preparing", "Out for delivery", "Delivered"]:
+        u = client.patch(f"/api/v1/orders/{order_id}/status", json={"order_status": st})
+        assert u.status_code == 200
+        assert u.json()["order_status"] == st
+
+
+def test_voice_agent_workflow_and_call_history(client):
+    agents = client.get("/api/v1/agents").json()
+    assert len(agents) >= 1
+    agent_id = agents[0]["id"]
+
+    # Ask for unavailable item
+    t1 = client.post(
+        f"/api/v1/agents/{agent_id}/test",
+        json={"message": "I want Mushroom Tikka"},
+    )
+    assert t1.status_code == 200
+    assert "unavailable" in t1.json()["reply_text"].lower()
+    sid = t1.json()["session_id"]
+
+    # Order available item + details + confirm
+    t2 = client.post(
+        f"/api/v1/agents/{agent_id}/test",
+        json={
+            "session_id": sid,
+            "message": "Give me 2 Cold Coffee for Room 108, my name is Vikram",
+        },
+    )
+    assert t2.status_code == 200
+
+    t3 = client.post(
+        f"/api/v1/agents/{agent_id}/test",
+        json={"session_id": sid, "message": "Yes confirm the order"},
+    )
+    assert t3.status_code == 200
+    assert t3.json()["order_created_id"] is not None
+
+    calls = client.get("/api/v1/calls").json()
+    assert calls["total"] >= 1
+
+
+def test_exotel_config_never_exposes_secrets(client):
+    res = client.post(
+        "/api/v1/integrations/exotel/configure",
+        json={
+            "exotel_account_sid": "AC_TEST_123",
+            "exotel_api_key": "secret_key_xyz",
+            "exotel_api_token": "secret_token_abc",
+            "exotel_number": "+918012345678",
+            "exotel_app_id": "app_999",
+            "landing_flow": "Voicebot Flow",
+        },
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert "secret_key_xyz" not in str(body)
+    assert "secret_token_abc" not in str(body)
+    assert body["has_api_key"] is True
+    assert body["has_api_token"] is True
+
+
+def test_dashboard_analytics_and_websockets(client):
+    stats = client.get("/api/v1/dashboard/stats").json()
+    assert stats["total_orders"] >= 2
+    assert stats["total_revenue"] > 0
+
+    with client.websocket_connect("/ws/dashboard?business_id=1") as ws:
+        assert ws is not None
+
+    with client.websocket_connect("/ws/exotel/media") as exo_ws:
+        exo_ws.send_json({"event": "connected", "protocol": "call"})
+        exo_ws.send_json(
+            {
+                "event": "start",
+                "stream_sid": "stream-test-1",
+                "start": {
+                    "stream_sid": "stream-test-1",
+                    "call_sid": "exo-call-ws-1",
+                    "from": "+919988776655",
+                    "to": "+918012345678",
+                },
+            }
+        )
+        exo_ws.send_json({"event": "stop", "stream_sid": "stream-test-1"})

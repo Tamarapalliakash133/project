@@ -1,0 +1,332 @@
+import json
+import logging
+import re
+import uuid
+from typing import Any, Dict, List, Optional
+
+import httpx
+from sqlalchemy.orm import Session
+
+from core.config import BASE_DIR, settings
+from models.agent import Agent
+from models.business import Business
+from models.menu import MenuItem
+
+logger = logging.getLogger(__name__)
+
+AUDIO_DIR = BASE_DIR / "static" / "audio"
+AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+
+
+class VoiceAgentAdapter:
+    """
+    Configurable Voice Agent Adapter.
+    Preserves RapidRouter.ai integration (Sarvam STT sarvam/saarika-v2,
+    Sarvam TTS sarvam/bulbul-v3, Gemini Flash LLM google/gemini-2.5-flash)
+    and also supports forwarding to an external AGENT_ENDPOINT if configured.
+    """
+
+    async def speech_to_text(self, audio_bytes: bytes, filename: str = "audio.wav") -> str:
+        if not settings.is_rapidrouter_configured:
+            raise RuntimeError("RAPIDROUTER_API_KEY is not configured in backend/.env.")
+
+        url = f"{settings.RAPIDROUTER_BASE_URL.rstrip('/')}/audio/transcriptions"
+        headers = {"Authorization": f"Bearer {settings.RAPIDROUTER_API_KEY}"}
+        files = {"file": (filename, audio_bytes, "audio/wav")}
+        data = {"model": settings.RAPIDROUTER_STT_MODEL}
+
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(url, headers=headers, files=files, data=data)
+            resp.raise_for_status()
+            payload = resp.json()
+            return (payload.get("text") or payload.get("transcript") or "").strip()
+
+    async def text_to_speech(self, text: str, voice: Optional[str] = None) -> Optional[str]:
+        cleaned = text.strip()[:500]
+        if not cleaned or not settings.is_rapidrouter_configured:
+            return None
+
+        url = f"{settings.RAPIDROUTER_BASE_URL.rstrip('/')}/audio/speech"
+        headers = {
+            "Authorization": f"Bearer {settings.RAPIDROUTER_API_KEY}",
+            "Content-Type": "application/json",
+        }
+        body = {
+            "model": settings.RAPIDROUTER_TTS_MODEL,
+            "input": cleaned,
+            "voice": voice or settings.RAPIDROUTER_TTS_VOICE,
+        }
+
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.post(url, headers=headers, json=body)
+                resp.raise_for_status()
+                file_name = f"{uuid.uuid4().hex}.mp3"
+                (AUDIO_DIR / file_name).write_bytes(resp.content)
+                return f"/static/audio/{file_name}"
+        except Exception as exc:
+            logger.warning("RapidRouter Sarvam TTS failed: %s", exc)
+            return None
+
+    async def text_to_speech_bytes(self, text: str, voice: Optional[str] = None) -> Optional[bytes]:
+        cleaned = text.strip()[:500]
+        if not cleaned or not settings.is_rapidrouter_configured:
+            return None
+        url = f"{settings.RAPIDROUTER_BASE_URL.rstrip('/')}/audio/speech"
+        headers = {
+            "Authorization": f"Bearer {settings.RAPIDROUTER_API_KEY}",
+            "Content-Type": "application/json",
+        }
+        body = {
+            "model": settings.RAPIDROUTER_TTS_MODEL,
+            "input": cleaned,
+            "voice": voice or settings.RAPIDROUTER_TTS_VOICE,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.post(url, headers=headers, json=body)
+                resp.raise_for_status()
+                return resp.content
+        except Exception as exc:
+            logger.warning("RapidRouter TTS bytes failed: %s", exc)
+            return None
+
+    def _build_menu_context(self, db: Session, business_id: int) -> str:
+        items = (
+            db.query(MenuItem)
+            .filter(MenuItem.business_id == business_id)
+            .order_by(MenuItem.category, MenuItem.name)
+            .all()
+        )
+        available_lines = []
+        unavailable_lines = []
+        for item in items:
+            if item.is_available:
+                available_lines.append(
+                    f"- {item.name} ({item.category}): {settings.CURRENCY_SYMBOL}{item.price:.0f} — {item.description}"
+                )
+            else:
+                alt = f" | Alternatives: {item.alternatives}" if item.alternatives else ""
+                unavailable_lines.append(f"- {item.name} ({item.category}): UNAVAILABLE{alt}")
+
+        return (
+            "AVAILABLE MENU ITEMS:\n"
+            + "\n".join(available_lines)
+            + "\n\nUNAVAILABLE ITEMS (Suggest alternatives instead):\n"
+            + ("\n".join(unavailable_lines) if unavailable_lines else "- None")
+        )
+
+    def _build_system_prompt(self, db: Session, business: Business, agent: Optional[Agent]) -> str:
+        menu_text = self._build_menu_context(db, business.id)
+        custom_prompt = agent.system_prompt if agent and agent.system_prompt else ""
+        extra_instructions = agent.conversation_instructions if agent and agent.conversation_instructions else ""
+
+        return f"""You are the AI Voice Ordering Agent for {business.name}.
+{custom_prompt}
+{extra_instructions}
+
+WORKFLOW RULES:
+1. Share menu items and prices only from the live menu below.
+2. If an item is unavailable, inform the customer and suggest the listed alternatives.
+3. Collect: customer_name, customer_phone, ordered items & quantities, delivery_address (or Room/Table number), and notes.
+4. Read back the order summary with prices, 5% tax, and total bill, then ask for confirmation.
+5. Never set confirm_order to true until the customer explicitly confirms.
+6. Keep spoken replies concise (under 3 sentences, no markdown).
+
+{menu_text}
+
+RESPONSE JSON SCHEMA:
+{{
+  "reply_text": "Spoken reply to customer",
+  "order_state": {{
+    "customer_name": "string or null",
+    "customer_phone": "string or null",
+    "delivery_address": "string or null",
+    "notes": "string",
+    "items": [{{"item_name": "Exact Menu Item Name", "quantity": 1}}]
+  }},
+  "confirm_order": false,
+  "end_call": false
+}}
+"""
+
+    async def process_turn(
+        self,
+        db: Session,
+        business: Business,
+        agent: Optional[Agent],
+        history: List[Dict[str, Any]],
+        current_state: Dict[str, Any],
+        user_message: str,
+        caller_phone: str,
+    ) -> Dict[str, Any]:
+        # If an external custom agent endpoint is configured (not RapidRouter), forward to it
+        if (
+            agent
+            and agent.adapter_endpoint
+            and "rapidrouter.ai" not in agent.adapter_endpoint
+            and settings.AGENT_API_KEY
+        ):
+            try:
+                async with httpx.AsyncClient(timeout=25.0) as client:
+                    resp = await client.post(
+                        agent.adapter_endpoint,
+                        headers={"Authorization": f"Bearer {settings.AGENT_API_KEY}"},
+                        json={
+                            "message": user_message,
+                            "history": history[-12:],
+                            "order_state": current_state,
+                            "caller_phone": caller_phone,
+                            "menu": self._build_menu_context(db, business.id),
+                        },
+                    )
+                    resp.raise_for_status()
+                    return resp.json()
+            except Exception as exc:
+                logger.warning("External agent adapter failed, falling back: %s", exc)
+
+        if not settings.is_rapidrouter_configured:
+            return self._fallback_response(db, business.id, current_state, user_message, caller_phone)
+
+        system_prompt = self._build_system_prompt(db, business, agent)
+        messages = [{"role": "system", "content": system_prompt}]
+        for turn in history[-12:]:
+            messages.append({"role": "user" if turn["role"] == "user" else "assistant", "content": turn["text"]})
+
+        messages.append(
+            {
+                "role": "user",
+                "content": f"{user_message}\n[Context: caller_phone={caller_phone}, state={json.dumps(current_state)}]",
+            }
+        )
+
+        model_name = (agent.model if agent and agent.model else settings.RAPIDROUTER_LLM_MODEL)
+        url = f"{settings.RAPIDROUTER_BASE_URL.rstrip('/')}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {settings.RAPIDROUTER_API_KEY}",
+            "Content-Type": "application/json",
+        }
+        body = {
+            "model": model_name,
+            "messages": messages,
+            "temperature": 0.3,
+            "response_format": {"type": "json_object"},
+        }
+
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.post(url, headers=headers, json=body)
+                resp.raise_for_status()
+                data = resp.json()
+                raw_text = (data["choices"][0]["message"]["content"] or "").strip()
+                if raw_text.startswith("```"):
+                    raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.S)
+                parsed = json.loads(raw_text)
+                parsed.setdefault("reply_text", "Could you please repeat that?")
+                parsed.setdefault("order_state", current_state)
+                parsed.setdefault("confirm_order", False)
+                parsed.setdefault("end_call", False)
+                return parsed
+        except Exception as exc:
+            logger.exception("RapidRouter LLM call failed: %s", exc)
+            return {
+                "reply_text": "I'm having a brief connection issue. Could you please repeat your order?",
+                "order_state": current_state,
+                "confirm_order": False,
+                "end_call": False,
+            }
+
+    def _fallback_response(
+        self,
+        db: Session,
+        business_id: int,
+        current_state: Dict[str, Any],
+        user_message: str,
+        caller_phone: str,
+    ) -> Dict[str, Any]:
+        msg = user_message.lower()
+        state = dict(current_state)
+        state.setdefault("customer_phone", caller_phone)
+        state.setdefault("items", [])
+
+        menu_items = db.query(MenuItem).filter(MenuItem.business_id == business_id).all()
+        matched_added = []
+        unavailable_hits = []
+
+        for item in menu_items:
+            if item.name.lower() in msg:
+                if item.is_available:
+                    qty = 1
+                    m = re.search(rf"(\d+)\s+{re.escape(item.name.lower())}", msg)
+                    if m:
+                        qty = int(m.group(1))
+                    state["items"].append({"item_name": item.name, "quantity": qty})
+                    matched_added.append(f"{qty} {item.name}")
+                else:
+                    alt = f" Would you like {item.alternatives} instead?" if item.alternatives else ""
+                    unavailable_hits.append(f"Sorry, {item.name} is currently unavailable.{alt}")
+
+        if unavailable_hits:
+            return {
+                "reply_text": " ".join(unavailable_hits),
+                "order_state": state,
+                "confirm_order": False,
+                "end_call": False,
+            }
+
+        if "menu" in msg:
+            avail = [f"{m.name} ({settings.CURRENCY_SYMBOL}{m.price:.0f})" for m in menu_items if m.is_available][:6]
+            return {
+                "reply_text": f"Today we have {', '.join(avail)}, and more. What would you like to order?",
+                "order_state": state,
+                "confirm_order": False,
+                "end_call": False,
+            }
+
+        room_match = re.search(r"room\s+(\w+)", msg)
+        table_match = re.search(r"table\s+(\w+)", msg)
+        if room_match:
+            state["delivery_address"] = f"Room {room_match.group(1)}"
+        elif table_match:
+            state["delivery_address"] = f"Table {table_match.group(1)}"
+
+        name_match = re.search(r"(?:my name is|i am|this is)\s+([a-zA-Z ]{2,30})", user_message, re.I)
+        if name_match:
+            state["customer_name"] = name_match.group(1).strip().title()
+
+        if any(w in msg for w in ["confirm", "yes", "place order", "go ahead"]) and state.get("items"):
+            state.setdefault("customer_name", "Guest")
+            state.setdefault("delivery_address", "Room Service")
+            return {
+                "reply_text": (
+                    f"Thank you {state['customer_name']}! Your order for {state['delivery_address']} "
+                    "is confirmed and sent to our kitchen."
+                ),
+                "order_state": state,
+                "confirm_order": True,
+                "end_call": True,
+            }
+
+        if matched_added:
+            return {
+                "reply_text": (
+                    f"Added {', '.join(matched_added)}. Please share your name and room/table or delivery address, "
+                    "or say confirm to place the order."
+                ),
+                "order_state": state,
+                "confirm_order": False,
+                "end_call": False,
+            }
+
+        return {
+            "reply_text": (
+                "Welcome! Add RAPIDROUTER_API_KEY in backend/.env for full AI. "
+                "You can ask for the menu or say an item like Paneer Tikka and Room 205."
+            ),
+            "order_state": state,
+            "confirm_order": False,
+            "end_call": False,
+        }
+
+
+voice_agent = VoiceAgentAdapter()
