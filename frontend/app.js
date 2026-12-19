@@ -275,13 +275,13 @@ window.viewOrderDetail = async (orderId) => {
       .map((i) => `<li>${i.quantity}x ${esc(i.item_name)} — ${appState.currency}${i.subtotal}</li>`)
       .join("");
     openModal(
-      `Order ${o.order_number}`,
+      `Booking ${o.order_number}`,
       `
       <div class="form-stack">
-        <div><strong>Customer:</strong> ${esc(o.customer_name)} (${esc(o.customer_phone)})</div>
-        <div><strong>Delivery Address / Room:</strong> ${esc(o.delivery_address)}</div>
+        <div><strong>Guest:</strong> ${esc(o.customer_name)} (${esc(o.customer_phone)})</div>
+        <div><strong>Check-in / Details:</strong> ${esc(o.delivery_address)}</div>
         <div><strong>Status:</strong> <span class="${badgeClass(o.order_status)}">${esc(o.order_status)}</span></div>
-        <div><strong>Items:</strong><ul>${itemsHtml}</ul></div>
+        <div><strong>Rooms / Nights:</strong><ul>${itemsHtml}</ul></div>
         <div><strong>Subtotal:</strong> ${appState.currency}${o.subtotal} | <strong>Tax:</strong> ${appState.currency}${o.tax_amount} | <strong>Total:</strong> ${appState.currency}${o.total_amount}</div>
         ${o.notes ? `<div><strong>Notes:</strong> ${esc(o.notes)}</div>` : ""}
         ${o.conversation_summary ? `<div><strong>AI Summary:</strong> ${esc(o.conversation_summary)}</div>` : ""}
@@ -587,8 +587,9 @@ async function loadMenu() {
         <td>${appState.currency}${Number(m.price).toFixed(0)}</td>
         <td>${esc(m.alternatives || "—")}</td>
         <td>
+          <span class="muted-text" style="margin-right:6px;">${m.available_rooms ?? 0}/${m.total_rooms ?? 5} left</span>
           <button class="btn btn-sm ${m.is_available ? "btn-accent" : "btn-secondary"}" onclick="toggleMenuItem(${m.id}, ${!m.is_available})">
-            ${m.is_available ? "Available" : "Unavailable"}
+            ${m.is_available ? "Available" : "Sold Out"}
           </button>
         </td>
         <td>
@@ -627,17 +628,17 @@ window.deleteMenuItem = async (id) => {
 
 function openMenuForm() {
   openModal(
-    "Add Menu Item",
+    "Add Room Type",
     `
     <form id="add-menu-form" class="form-stack">
-      <label>Item Name<input type="text" id="new-item-name" class="input" required /></label>
+      <label>Room Type Name<input type="text" id="new-item-name" class="input" required /></label>
       <div class="form-row">
-        <label>Category<input type="text" id="new-item-cat" class="input" value="Main Course" required /></label>
-        <label>Price (${appState.currency})<input type="number" step="0.01" id="new-item-price" class="input" required /></label>
+        <label>Category<input type="text" id="new-item-cat" class="input" value="Deluxe" required /></label>
+        <label>Rate / Night (${appState.currency})<input type="number" step="0.01" id="new-item-price" class="input" required /></label>
       </div>
       <label>Description<textarea id="new-item-desc" class="input" rows="2"></textarea></label>
-      <label>Alternatives (if out of stock)<input type="text" id="new-item-alt" class="input" /></label>
-      <button type="submit" class="btn btn-primary">Create Item</button>
+      <label>Alternative Rooms (if sold out)<input type="text" id="new-item-alt" class="input" /></label>
+      <button type="submit" class="btn btn-primary">Create Room Type</button>
     </form>
   `
   );

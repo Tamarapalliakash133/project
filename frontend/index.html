@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>VoiceOrder AI — Hotel &amp; Restaurant Voice Ordering SaaS</title>
+  <title>VoiceOrder AI — Hotel Room Booking &amp; Management SaaS</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -17,18 +17,18 @@
         <div class="brand-logo">V</div>
         <div>
           <div class="brand-name">VoiceOrder AI</div>
-          <div class="brand-sub" id="sidebar-business-name">Hotel Ordering SaaS</div>
+          <div class="brand-sub" id="sidebar-business-name">Hotel Room Booking SaaS</div>
         </div>
       </div>
 
       <nav class="sidebar-nav">
         <button class="nav-item active" data-page="dashboard">Dashboard</button>
-        <button class="nav-item" data-page="orders">Orders</button>
+        <button class="nav-item" data-page="orders">Room Bookings</button>
         <button class="nav-item" data-page="calls">Call History</button>
         <button class="nav-item" data-page="agent">Voice Agent</button>
         <button class="nav-item" data-page="phone">Phone Integration</button>
-        <button class="nav-item" data-page="menu">Menu Management</button>
-        <button class="nav-item" data-page="settings">Business Settings</button>
+        <button class="nav-item" data-page="menu">Rooms &amp; Rates</button>
+        <button class="nav-item" data-page="settings">Hotel Settings</button>
       </nav>
 
       <div class="sidebar-footer">
@@ -70,9 +70,9 @@
             <div class="kpi-card"><span class="kpi-label">Answered Calls</span><strong class="kpi-val" id="kpi-answered">0</strong></div>
             <div class="kpi-card"><span class="kpi-label">Missed Calls</span><strong class="kpi-val" id="kpi-missed">0</strong></div>
             <div class="kpi-card"><span class="kpi-label">Failed Calls</span><strong class="kpi-val" id="kpi-failed">0</strong></div>
-            <div class="kpi-card"><span class="kpi-label">Total Orders</span><strong class="kpi-val" id="kpi-orders">0</strong></div>
-            <div class="kpi-card"><span class="kpi-label">Pending Orders</span><strong class="kpi-val" id="kpi-pending">0</strong></div>
-            <div class="kpi-card"><span class="kpi-label">Confirmed Orders</span><strong class="kpi-val" id="kpi-confirmed">0</strong></div>
+            <div class="kpi-card"><span class="kpi-label">Total Bookings</span><strong class="kpi-val" id="kpi-orders">0</strong></div>
+            <div class="kpi-card"><span class="kpi-label">Pending Bookings</span><strong class="kpi-val" id="kpi-pending">0</strong></div>
+            <div class="kpi-card"><span class="kpi-label">Confirmed Bookings</span><strong class="kpi-val" id="kpi-confirmed">0</strong></div>
             <div class="kpi-card kpi-accent"><span class="kpi-label">Total Revenue</span><strong class="kpi-val" id="kpi-revenue">₹0</strong></div>
             <div class="kpi-card"><span class="kpi-label">Avg Call Duration</span><strong class="kpi-val" id="kpi-duration">0s</strong></div>
             <div class="kpi-card"><span class="kpi-label">Conversion Rate</span><strong class="kpi-val" id="kpi-conversion">0%</strong></div>
@@ -91,10 +91,10 @@
 
           <div class="two-col">
             <div class="card">
-              <div class="card-header"><h3>Recent Orders</h3></div>
+              <div class="card-header"><h3>Recent Room Bookings</h3></div>
               <div class="table-wrap">
                 <table>
-                  <thead><tr><th>Order</th><th>Customer</th><th>Total</th><th>Status</th></tr></thead>
+                  <thead><tr><th>Booking</th><th>Guest</th><th>Total</th><th>Status</th></tr></thead>
                   <tbody id="recent-orders-body"><tr><td colspan="4" class="empty-cell">Loading...</td></tr></tbody>
                 </table>
               </div>
@@ -116,7 +116,7 @@
           <div class="card">
             <div class="page-toolbar">
               <div class="filters-row">
-                <input type="text" id="orders-search" class="input" placeholder="Search order #, customer, phone..." />
+                <input type="text" id="orders-search" class="input" placeholder="Search booking #, guest, phone..." />
                 <select id="orders-status-filter" class="input">
                   <option value="All">All Statuses</option>
                   <option value="Pending">Pending</option>
@@ -139,14 +139,14 @@
               <table>
                 <thead>
                   <tr>
-                    <th>Order ID</th>
-                    <th>Customer</th>
+                    <th>Booking ID</th>
+                    <th>Guest Name</th>
                     <th>Phone</th>
-                    <th>Items</th>
-                    <th>Qty</th>
+                    <th>Room Type</th>
+                    <th>Nights / Qty</th>
                     <th>Total Price</th>
                     <th>Status</th>
-                    <th>Order Date</th>
+                    <th>Booked Date</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
@@ -233,7 +233,7 @@
               </div>
               <div class="chat-box" id="agent-test-chat"></div>
               <form id="agent-test-form" class="chat-form">
-                <input type="text" id="agent-test-input" class="input" placeholder="Type customer message (e.g. 2 Paneer Tikka for Room 204)..." required />
+                <input type="text" id="agent-test-input" class="input" placeholder="Type guest message (e.g. 2 nights in Deluxe King Room, check-in Dec 25)..." required />
                 <button type="submit" class="btn btn-accent">Send</button>
               </form>
               <audio id="agent-test-audio" class="hidden"></audio>
@@ -288,21 +288,21 @@
           <div class="card">
             <div class="page-toolbar">
               <div class="filters-row">
-                <input type="text" id="menu-search" class="input" placeholder="Search menu items..." />
+                <input type="text" id="menu-search" class="input" placeholder="Search room types..." />
                 <select id="menu-category-filter" class="input">
                   <option value="All">All Categories</option>
                 </select>
               </div>
-              <button class="btn btn-primary" id="open-add-menu-btn">+ Add Menu Item</button>
+              <button class="btn btn-primary" id="open-add-menu-btn">+ Add Room Type</button>
             </div>
 
             <div class="table-wrap">
               <table>
                 <thead>
                   <tr>
-                    <th>Item Name</th>
+                    <th>Room Type</th>
                     <th>Category</th>
-                    <th>Price</th>
+                    <th>Rate / Night</th>
                     <th>Alternatives</th>
                     <th>Availability</th>
                     <th>Actions</th>

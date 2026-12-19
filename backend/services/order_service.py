@@ -16,7 +16,7 @@ def generate_order_number(db: Session, business_id: int) -> str:
         .first()
     )
     next_num = 1001 if not last_order else 1001 + last_order.id
-    return f"ORD-{next_num}"
+    return f"RES-{next_num}"
 
 
 def find_menu_item(db: Session, business_id: int, name_or_id: str | int) -> Optional[MenuItem]:
@@ -48,12 +48,12 @@ def calculate_order_totals(
             menu_item = find_menu_item(db, business.id, str(entry["item_name"]))
 
         if not menu_item:
-            unavailable_notes.append(f"{entry.get('item_name', 'Item')} is not on the menu.")
+            unavailable_notes.append(f"{entry.get('item_name', 'Room type')} is not available at our hotel.")
             continue
 
-        if not menu_item.is_available:
+        if not menu_item.is_available or menu_item.available_rooms <= 0:
             alt = f" Suggested alternatives: {menu_item.alternatives}." if menu_item.alternatives else ""
-            unavailable_notes.append(f"{menu_item.name} is currently unavailable.{alt}")
+            unavailable_notes.append(f"{menu_item.name} is currently sold out.{alt}")
             continue
 
         line_sub = round(menu_item.price * qty, 2)
@@ -113,7 +113,7 @@ def create_order_idempotent(
         idempotency_key=payload.idempotency_key,
         customer_name=payload.customer_name.strip(),
         customer_phone=payload.customer_phone.strip(),
-        delivery_address=payload.delivery_address.strip() or "Room Service",
+        delivery_address=payload.delivery_address.strip() or "Standard Check-in",
         subtotal=subtotal,
         tax_amount=tax_amount,
         total_amount=total_amount,
@@ -123,9 +123,30 @@ def create_order_idempotent(
         items=order_items,
     )
     db.add(order)
+
+    # Decrement available room count in the database
+    for oi in order_items:
+        if oi.menu_item_id:
+            room = db.query(MenuItem).filter(MenuItem.id == oi.menu_item_id).first()
+            if room:
+                room.available_rooms = max(0, room.available_rooms - 1)
+                if room.available_rooms == 0:
+                    room.is_available = False
+
     db.commit()
     db.refresh(order)
     return order, True
+
+
+def restore_rooms_on_cancel(db: Session, order: Order) -> None:
+    """Restore room inventory when a booking is cancelled."""
+    for oi in order.items:
+        if oi.menu_item_id:
+            room = db.query(MenuItem).filter(MenuItem.id == oi.menu_item_id).first()
+            if room:
+                room.available_rooms = min(room.total_rooms, room.available_rooms + 1)
+                if room.available_rooms > 0:
+                    room.is_available = True
 
 
 def serialize_order(order: Order) -> dict:

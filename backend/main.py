@@ -26,6 +26,16 @@ STATIC_DIR.mkdir(parents=True, exist_ok=True)
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    # Ensure new inventory columns exist on pre-existing tables
+    from sqlalchemy import inspect, text
+    insp = inspect(engine)
+    if "menu_items" in insp.get_table_names():
+        cols = {c["name"] for c in insp.get_columns("menu_items")}
+        with engine.begin() as conn:
+            if "total_rooms" not in cols:
+                conn.execute(text("ALTER TABLE menu_items ADD COLUMN total_rooms INTEGER NOT NULL DEFAULT 5"))
+            if "available_rooms" not in cols:
+                conn.execute(text("ALTER TABLE menu_items ADD COLUMN available_rooms INTEGER NOT NULL DEFAULT 5"))
     db = SessionLocal()
     try:
         seed_database(db)

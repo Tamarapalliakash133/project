@@ -9,6 +9,8 @@ class MenuItemBase(BaseModel):
     category: str
     price: float = Field(gt=0)
     is_available: bool = True
+    total_rooms: int = Field(default=5, ge=0)
+    available_rooms: int = Field(default=5, ge=0)
     alternatives: str = ""
 
 
@@ -22,6 +24,8 @@ class MenuItemUpdate(BaseModel):
     category: Optional[str] = None
     price: Optional[float] = Field(default=None, gt=0)
     is_available: Optional[bool] = None
+    total_rooms: Optional[int] = Field(default=None, ge=0)
+    available_rooms: Optional[int] = Field(default=None, ge=0)
     alternatives: Optional[str] = None
 
 

@@ -1,9 +1,9 @@
+import asyncio
 import json
 import logging
-import time
 import uuid
 from datetime import datetime, timezone
-from typing import Tuple
+from typing import Optional
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from database.connection import SessionLocal
@@ -17,6 +17,7 @@ from services.audio_handler import (
     convert_audio_to_exotel_pcm,
     decode_exotel_media,
     encode_exotel_media,
+    has_speech,
     pcm16_to_wav,
 )
 from services.order_service import create_order_idempotent, serialize_order
@@ -27,46 +28,89 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-async def _send_tts_to_exotel(
+_FILLER_PHRASES = [
+    "Just a moment, let me check that for you.",
+    "One second please, checking our availability.",
+    "Sure, give me a moment while I check.",
+]
+_FILLER_PCM_CACHE: dict[int, bytes] = {}
+
+
+async def _get_filler_pcm(idx: int, voice: Optional[str], target_sample_rate: int) -> bytes:
+    """Return cached 8kHz PCM for a quick conversational filler phrase."""
+    if idx in _FILLER_PCM_CACHE:
+        return _FILLER_PCM_CACHE[idx]
+    phrase = _FILLER_PHRASES[idx % len(_FILLER_PHRASES)]
+    tts_bytes = await voice_agent.text_to_speech_bytes(phrase, voice=voice)
+    if not tts_bytes:
+        return b""
+    pcm = convert_audio_to_exotel_pcm(tts_bytes, target_sample_rate=target_sample_rate)
+    if pcm:
+        _FILLER_PCM_CACHE[idx] = pcm
+    return pcm
+
+
+async def _stream_pcm_to_exotel(
+    websocket: WebSocket,
+    stream_sid: str,
+    pcm_bytes: bytes,
+    target_sample_rate: int,
+    seq_state: dict,
+    on_done: Optional[callable] = None,
+    send_clear_on_cancel: bool = True,
+) -> None:
+    """Stream raw PCM in real-time 200ms chunks so the receive loop stays responsive."""
+    try:
+        if not pcm_bytes:
+            return
+
+        chunk_size = int(target_sample_rate * 2 * 0.2)  # 200ms of 16-bit mono PCM
+        for frame in chunk_pcm(pcm_bytes, chunk_size=chunk_size):
+            seq_state["seq"] += 1
+            await websocket.send_text(
+                json.dumps(
+                    {
+                        "event": "media",
+                        "stream_sid": stream_sid,
+                        "sequence_number": str(seq_state["seq"]),
+                        "media": {"payload": encode_exotel_media(frame)},
+                    }
+                )
+            )
+            await asyncio.sleep(0.18)
+
+        await websocket.send_text(
+            json.dumps(
+                {
+                    "event": "mark",
+                    "stream_sid": stream_sid,
+                    "mark": {"name": f"tts_done_{seq_state['seq']}"},
+                }
+            )
+        )
+    except asyncio.CancelledError:
+        if send_clear_on_cancel:
+            await websocket.send_text(
+                json.dumps({"event": "clear", "stream_sid": stream_sid})
+            )
+        raise
+    finally:
+        if on_done:
+            on_done()
+
+
+async def _stream_tts_to_exotel(
     websocket: WebSocket,
     stream_sid: str,
     tts_bytes: bytes,
     target_sample_rate: int,
-    sequence_number: int,
-) -> Tuple[int, float]:
-    """
-    Convert TTS audio to raw Exotel PCM (mono 16-bit LE) and stream in 200ms chunks.
-    Returns (updated_sequence_number, audio_duration_seconds).
-    """
+    seq_state: dict,
+    on_done: callable,
+) -> None:
     pcm_bytes = convert_audio_to_exotel_pcm(tts_bytes, target_sample_rate=target_sample_rate)
-    if not pcm_bytes:
-        return sequence_number, 0.0
-
-    duration_secs = len(pcm_bytes) / float(target_sample_rate * 2)
-    chunk_size = int(target_sample_rate * 2 * 0.2)  # 200ms of 16-bit mono PCM (3200 bytes at 8kHz)
-    for frame in chunk_pcm(pcm_bytes, chunk_size=chunk_size):
-        sequence_number += 1
-        await websocket.send_text(
-            json.dumps(
-                {
-                    "event": "media",
-                    "stream_sid": stream_sid,
-                    "sequence_number": str(sequence_number),
-                    "media": {"payload": encode_exotel_media(frame)},
-                }
-            )
-        )
-
-    await websocket.send_text(
-        json.dumps(
-            {
-                "event": "mark",
-                "stream_sid": stream_sid,
-                "mark": {"name": f"tts_done_{sequence_number}"},
-            }
-        )
+    await _stream_pcm_to_exotel(
+        websocket, stream_sid, pcm_bytes, target_sample_rate, seq_state, on_done=on_done
     )
-    return sequence_number, duration_secs
 
 
 @router.websocket("/exotel/media")
@@ -84,9 +128,32 @@ async def exotel_media_websocket(websocket: WebSocket):
     business_id = 1
     call_db_id = None
     target_sample_rate = 8000
-    outbound_seq = 0
-    ignore_audio_until = 0.0
-    vad = VoiceActivityDetector(sample_rate=target_sample_rate)
+    seq_state = {"seq": 0}
+    tts_task: Optional[asyncio.Task] = None
+    is_ai_speaking = False
+    barge_in_bytes = 0
+    filler_turn = 0
+    vad = VoiceActivityDetector(sample_rate=target_sample_rate, endpoint_silence_ms=550)
+
+    def _mark_tts_done() -> None:
+        nonlocal is_ai_speaking
+        is_ai_speaking = False
+
+    async def _start_tts(tts_bytes: bytes) -> None:
+        nonlocal tts_task, is_ai_speaking, barge_in_bytes
+        if tts_task and not tts_task.done():
+            tts_task.cancel()
+            try:
+                await tts_task
+            except asyncio.CancelledError:
+                pass
+        barge_in_bytes = 0
+        is_ai_speaking = True
+        tts_task = asyncio.create_task(
+            _stream_tts_to_exotel(
+                websocket, stream_sid, tts_bytes, target_sample_rate, seq_state, _mark_tts_done
+            )
+        )
     history = []
     order_state = {"items": []}
     started_at = datetime.now(timezone.utc)
@@ -173,27 +240,44 @@ async def exotel_media_websocket(websocket: WebSocket):
                         greeting, voice=agent.voice if agent else None
                     )
                     if tts_bytes:
-                        outbound_seq, dur = await _send_tts_to_exotel(
-                            websocket, stream_sid, tts_bytes, target_sample_rate, outbound_seq
-                        )
-                        ignore_audio_until = time.monotonic() + dur + 0.35
+                        await _start_tts(tts_bytes)
                 finally:
                     db.close()
 
             elif event == "mark":
-                # Exotel finished playing a TTS segment; clear any echo captured during playback
-                vad.reset()
+                # Exotel finished playing a TTS segment
+                is_ai_speaking = False
+                barge_in_bytes = 0
 
             elif event == "media":
-                if time.monotonic() < ignore_audio_until:
-                    continue
-
                 media_obj = msg.get("media") or {}
                 payload_b64 = media_obj.get("payload")
                 if not payload_b64:
                     continue
 
                 pcm_chunk = decode_exotel_media(payload_b64)
+
+                # Barge-in detection while AI is speaking
+                if is_ai_speaking:
+                    if has_speech(pcm_chunk, min_avg_amp=650):
+                        barge_in_bytes += len(pcm_chunk)
+                        # ~200ms of clear user speech interrupts the AI immediately
+                        if barge_in_bytes >= int(target_sample_rate * 2 * 0.2):
+                            logger.info("User barge-in detected; interrupting AI playback.")
+                            if tts_task and not tts_task.done():
+                                tts_task.cancel()
+                                try:
+                                    await tts_task
+                                except asyncio.CancelledError:
+                                    pass
+                            is_ai_speaking = False
+                            barge_in_bytes = 0
+                            vad.reset()
+                            vad.process_chunk(pcm_chunk)
+                    else:
+                        barge_in_bytes = 0
+                    continue
+
                 utterance_pcm = vad.process_chunk(pcm_chunk)
                 if utterance_pcm is not None:
                     wav_bytes = pcm16_to_wav(utterance_pcm, sample_rate=target_sample_rate)
@@ -206,6 +290,29 @@ async def exotel_media_websocket(websocket: WebSocket):
                             .filter(Agent.business_id == business_id, Agent.status == "active")
                             .first()
                         )
+                        agent_voice = agent.voice if agent else None
+
+                        # Play cached quick filler immediately if already warmed, while STT+LLM run
+                        filler_task: Optional[asyncio.Task] = None
+                        if filler_turn in _FILLER_PCM_CACHE:
+                            filler_pcm = _FILLER_PCM_CACHE[filler_turn]
+                            filler_task = asyncio.create_task(
+                                _stream_pcm_to_exotel(
+                                    websocket,
+                                    stream_sid,
+                                    filler_pcm,
+                                    target_sample_rate,
+                                    seq_state,
+                                    send_clear_on_cancel=False,
+                                )
+                            )
+                        else:
+                            # Warm cache in background for future turns without blocking
+                            asyncio.create_task(
+                                _get_filler_pcm(filler_turn, agent_voice, target_sample_rate)
+                            )
+                        filler_turn = (filler_turn + 1) % len(_FILLER_PHRASES)
+
                         transcript = await voice_agent.speech_to_text(wav_bytes, filename="exotel.wav")
                         if transcript:
                             history.append({"role": "user", "text": transcript})
@@ -261,14 +368,16 @@ async def exotel_media_websocket(websocket: WebSocket):
                                     call_rec.extracted_info = json.dumps(order_state)
                                     db.commit()
 
+                            preferred_lang = order_state.get("preferred_language") or "en-IN"
                             tts_bytes = await voice_agent.text_to_speech_bytes(
-                                reply_text, voice=agent.voice if agent else None
+                                reply_text, voice=agent_voice, language_code=preferred_lang
                             )
+                            if filler_task and not filler_task.done():
+                                await filler_task
                             if tts_bytes:
-                                outbound_seq, dur = await _send_tts_to_exotel(
-                                    websocket, stream_sid, tts_bytes, target_sample_rate, outbound_seq
-                                )
-                                ignore_audio_until = time.monotonic() + dur + 0.35
+                                await _start_tts(tts_bytes)
+                        elif filler_task and not filler_task.done():
+                            filler_task.cancel()
                     except Exception as exc:
                         logger.warning("Exotel media processing error: %s", exc)
                     finally:
@@ -280,6 +389,8 @@ async def exotel_media_websocket(websocket: WebSocket):
     except WebSocketDisconnect:
         logger.info("Exotel Voicebot WebSocket disconnected: %s", call_sid)
     finally:
+        if tts_task and not tts_task.done():
+            tts_task.cancel()
         ended_at = datetime.now(timezone.utc)
         duration = int((ended_at - started_at).total_seconds())
         if call_db_id:

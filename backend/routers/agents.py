@@ -232,7 +232,10 @@ async def test_agent(
     agent.last_active_at = datetime.now(timezone.utc)
     db.commit()
 
-    audio_url = await voice_agent.text_to_speech(reply_text, voice=agent.voice)
+    preferred_lang = new_state.get("preferred_language") or "en-IN"
+    audio_url = await voice_agent.text_to_speech(
+        reply_text, voice=agent.voice, language_code=preferred_lang
+    )
 
     return AgentTestResponse(
         session_id=session_id,

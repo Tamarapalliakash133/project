@@ -74,8 +74,17 @@ class VoiceAgentAdapter:
         cleaned = cleaned.replace("₹", "rupees ")
         return cleaned[:500]
 
-    async def text_to_speech(self, text: str, voice: Optional[str] = None) -> Optional[str]:
-        cleaned = self._normalize_tts_text(text)
+    async def text_to_speech(
+        self,
+        text: str,
+        voice: Optional[str] = None,
+        language_code: str = "en-IN",
+    ) -> Optional[str]:
+        cleaned = (
+            self._normalize_tts_text(text)
+            if language_code == "en-IN"
+            else text.strip()[:500]
+        )
         if not cleaned or not settings.is_rapidrouter_configured:
             return None
 
@@ -92,7 +101,7 @@ class VoiceAgentAdapter:
             "model": settings.RAPIDROUTER_TTS_MODEL,
             "input": cleaned,
             "voice": selected_voice,
-            "language_code": "en-IN",
+            "language_code": language_code or "en-IN",
         }
 
         try:
@@ -174,8 +183,17 @@ class VoiceAgentAdapter:
 
         return raw
 
-    async def text_to_speech_bytes(self, text: str, voice: Optional[str] = None) -> Optional[bytes]:
-        cleaned = self._normalize_tts_text(text)
+    async def text_to_speech_bytes(
+        self,
+        text: str,
+        voice: Optional[str] = None,
+        language_code: str = "en-IN",
+    ) -> Optional[bytes]:
+        cleaned = (
+            self._normalize_tts_text(text)
+            if language_code == "en-IN"
+            else text.strip()[:500]
+        )
         if not cleaned or not settings.is_rapidrouter_configured:
             return None
 
@@ -192,7 +210,7 @@ class VoiceAgentAdapter:
             "model": settings.RAPIDROUTER_TTS_MODEL,
             "input": cleaned,
             "voice": selected_voice,
-            "language_code": "en-IN",
+            "language_code": language_code or "en-IN",
             "response_format": "wav",
         }
         try:
@@ -206,6 +224,19 @@ class VoiceAgentAdapter:
             logger.warning("RapidRouter TTS bytes failed: %s", exc)
             return None
 
+    @staticmethod
+    def _room_capacity_hint(name: str, category: str) -> str:
+        lower = name.lower()
+        if "single" in lower:
+            return "max 1-2 guests (1 queen bed)"
+        if "family" in lower or "villa" in lower or "presidential" in lower:
+            return "max 4 guests (multiple beds)"
+        if "suite" in lower:
+            return "max 3 guests (1 king bed + sofa)"
+        if "twin" in lower or "double" in lower:
+            return "max 2-3 guests (2 beds)"
+        return "max 2 guests (1 king bed)"
+
     def _build_menu_context(self, db: Session, business_id: int) -> str:
         items = (
             db.query(MenuItem)
@@ -216,18 +247,20 @@ class VoiceAgentAdapter:
         available_lines = []
         unavailable_lines = []
         for item in items:
-            if item.is_available:
+            cap = self._room_capacity_hint(item.name, item.category)
+            if item.is_available and item.available_rooms > 0:
                 available_lines.append(
-                    f"- {item.name} ({item.category}): {item.price:.0f} rupees — {item.description}"
+                    f"- {item.name} ({item.category}, {cap}): {item.price:.0f} rupees per night "
+                    f"({item.available_rooms} rooms available) — {item.description}"
                 )
             else:
-                alt = f" | Alternatives: {item.alternatives}" if item.alternatives else ""
-                unavailable_lines.append(f"- {item.name} ({item.category}): UNAVAILABLE{alt}")
+                alt = f" | Suggested alternatives: {item.alternatives}" if item.alternatives else ""
+                unavailable_lines.append(f"- {item.name} ({item.category}, {cap}): SOLD OUT / UNAVAILABLE{alt}")
 
         return (
-            "AVAILABLE MENU ITEMS:\n"
+            "AVAILABLE ROOM TYPES:\n"
             + "\n".join(available_lines)
-            + "\n\nUNAVAILABLE ITEMS (Suggest alternatives instead):\n"
+            + "\n\nSOLD OUT ROOMS (Suggest alternatives instead):\n"
             + ("\n".join(unavailable_lines) if unavailable_lines else "- None")
         )
 
@@ -236,31 +269,33 @@ class VoiceAgentAdapter:
         custom_prompt = agent.system_prompt if agent and agent.system_prompt else ""
         extra_instructions = agent.conversation_instructions if agent and agent.conversation_instructions else ""
 
-        return f"""You are the AI Voice Ordering Agent for {business.name}.
+        return f"""You are the AI Room Booking Concierge for {business.name}.
 {custom_prompt}
 {extra_instructions}
 
 WORKFLOW RULES:
-1. Always speak strictly in English. Never speak or write Hindi or any other language.
-2. Always state prices in English words/numbers like "320 rupees" — NEVER use the "₹" symbol.
-3. Share menu items and prices only from the live menu below.
-4. If an item is unavailable, inform the customer and suggest the listed alternatives.
-5. Collect: customer_name, customer_phone, ordered items & quantities, the exact full delivery_address (house/flat number, street, area, and landmark — do NOT ask for a room number or table number), and any notes.
-6. Read back the order summary with prices in rupees, 5% tax, and total bill, then ask for confirmation.
-7. Never set confirm_order to true until the customer explicitly confirms.
-8. Keep spoken replies concise (under 3 sentences, no markdown).
+1. LANGUAGE SELECTION & LOCK: If `order_state.preferred_language` is null/empty, first ask the caller which language they prefer (English, Hindi, Telugu, Tamil, Kannada, etc.) unless they already stated a language in their message. As soon as the caller specifies or speaks in a preferred language, set `order_state.preferred_language` to its BCP-47 code (`"en-IN"` for English, `"hi-IN"` for Hindi, `"te-IN"` for Telugu, `"ta-IN"` for Tamil, `"kn-IN"` for Kannada, `"ml-IN"` for Malayalam, `"mr-IN"` for Marathi, `"bn-IN"` for Bengali, `"gu-IN"` for Gujarati, `"pa-IN"` for Punjabi) and from that moment on, speak ONLY in that chosen language for the entire rest of the call.
+2. When speaking English (`"en-IN"`), state prices as "4500 rupees per night" (NEVER use the "₹" symbol). When speaking another language, state prices naturally in that language.
+3. Share room types, bed capacities, and nightly rates only from the live room inventory below.
+4. If a requested room type is sold out/unavailable, inform the caller and suggest the listed alternatives.
+5. GUEST CAPACITY & HUMAN-LIKE PERSUASION: Always check how many guests are staying. If the group size exceeds the room's bed capacity (for example, 4 guests asking for 1 room that only sleeps 2), warmly and honestly explain in the caller's chosen language that while a room is available, one room won't have enough beds for everyone to stay comfortably. Then persuasively suggest booking a Family Connecting Room / Garden Pool Villa or two rooms side-by-side.
+6. Collect: customer_name, customer_phone, room type and quantity (number of nights/rooms), check-in date and guest count (put this in delivery_address, e.g. "Check-in: 25 Dec, 4 guests"), and any special requests (notes).
+7. Read back the booking summary with nightly rate, number of nights, 5% tax, and total bill, then ask for confirmation.
+8. Never set confirm_order to true until the caller explicitly confirms the reservation.
+9. Keep spoken replies concise (under 3 sentences, no markdown).
 
 {menu_text}
 
 RESPONSE JSON SCHEMA:
 {{
-  "reply_text": "Spoken reply to customer",
+  "reply_text": "Spoken reply to caller in preferred_language",
   "order_state": {{
+    "preferred_language": "en-IN | hi-IN | te-IN | ta-IN | kn-IN | ml-IN | mr-IN | bn-IN | gu-IN | pa-IN or null",
     "customer_name": "string or null",
     "customer_phone": "string or null",
-    "delivery_address": "string or null",
+    "delivery_address": "Check-in date and guest details or null",
     "notes": "string",
-    "items": [{{"item_name": "Exact Menu Item Name", "quantity": 1}}]
+    "items": [{{"item_name": "Exact Room Type Name", "quantity": 1}}]
   }},
   "confirm_order": false,
   "end_call": false
@@ -377,7 +412,7 @@ RESPONSE JSON SCHEMA:
 
         for item in menu_items:
             if item.name.lower() in msg:
-                if item.is_available:
+                if item.is_available and item.available_rooms > 0:
                     qty = 1
                     m = re.search(rf"(\d+)\s+{re.escape(item.name.lower())}", msg)
                     if m:
@@ -396,33 +431,30 @@ RESPONSE JSON SCHEMA:
                 "end_call": False,
             }
 
-        if "menu" in msg:
-            avail = [f"{m.name} ({settings.CURRENCY_SYMBOL}{m.price:.0f})" for m in menu_items if m.is_available][:6]
+        if "menu" in msg or "room" in msg and not matched_added and not unavailable_hits:
+            avail = [f"{m.name} ({m.price:.0f} rupees)" for m in menu_items if m.is_available][:5]
             return {
-                "reply_text": f"Today we have {', '.join(avail)}, and more. What would you like to order?",
+                "reply_text": f"We have {', '.join(avail)}, and more. Which room type would you like to book?",
                 "order_state": state,
                 "confirm_order": False,
                 "end_call": False,
             }
 
-        room_match = re.search(r"room\s+(\w+)", msg)
-        table_match = re.search(r"table\s+(\w+)", msg)
-        if room_match:
-            state["delivery_address"] = f"Room {room_match.group(1)}"
-        elif table_match:
-            state["delivery_address"] = f"Table {table_match.group(1)}"
+        date_match = re.search(r"(?:check[- ]?in|date|on)\s+([a-zA-Z0-9 ,/-]{3,25})", msg)
+        if date_match:
+            state["delivery_address"] = f"Check-in: {date_match.group(1).strip()}"
 
         name_match = re.search(r"(?:my name is|i am|this is)\s+([a-zA-Z ]{2,30})", user_message, re.I)
         if name_match:
             state["customer_name"] = name_match.group(1).strip().title()
 
-        if any(w in msg for w in ["confirm", "yes", "place order", "go ahead"]) and state.get("items"):
+        if any(w in msg for w in ["confirm", "yes", "book", "go ahead"]) and state.get("items"):
             state.setdefault("customer_name", "Guest")
-            state.setdefault("delivery_address", "Room Service")
+            state.setdefault("delivery_address", "Standard Check-in")
             return {
                 "reply_text": (
-                    f"Thank you {state['customer_name']}! Your order for {state['delivery_address']} "
-                    "is confirmed and sent to our kitchen."
+                    f"Thank you {state['customer_name']}! Your room reservation for {state['delivery_address']} "
+                    "is confirmed."
                 ),
                 "order_state": state,
                 "confirm_order": True,
@@ -432,8 +464,8 @@ RESPONSE JSON SCHEMA:
         if matched_added:
             return {
                 "reply_text": (
-                    f"Added {', '.join(matched_added)}. Please share your name and room/table or delivery address, "
-                    "or say confirm to place the order."
+                    f"Selected {', '.join(matched_added)}. Please share your name and check-in date, "
+                    "or say confirm to complete the booking."
                 ),
                 "order_state": state,
                 "confirm_order": False,
@@ -442,8 +474,7 @@ RESPONSE JSON SCHEMA:
 
         return {
             "reply_text": (
-                "Welcome! Add RAPIDROUTER_API_KEY in backend/.env for full AI. "
-                "You can ask for the menu or say an item like Paneer Tikka and Room 205."
+                "Welcome! Ask about available rooms or say a room type like Deluxe King Room and your check-in date."
             ),
             "order_state": state,
             "confirm_order": False,

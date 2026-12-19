@@ -39,19 +39,19 @@ def test_health(client):
 def test_menu_crud(client):
     r = client.get("/api/v1/menu")
     assert r.status_code == 200
-    assert len(r.json()) >= 20
+    assert len(r.json()) >= 10
 
     cats = client.get("/api/v1/menu/categories")
     assert cats.status_code == 200
-    assert "Starters" in cats.json()
+    assert "Deluxe" in cats.json()
 
     created = client.post(
         "/api/v1/menu",
         json={
-            "name": "Truffle Fries",
-            "category": "Starters",
-            "description": "Crispy fries with truffle oil",
-            "price": 250.0,
+            "name": "Honeymoon Suite",
+            "category": "Suite",
+            "description": "Romantic suite with jacuzzi",
+            "price": 9500.0,
             "is_available": True,
         },
     )
@@ -70,14 +70,14 @@ def test_order_idempotency_and_status_updates(client):
     payload = {
         "customer_name": "Ananya",
         "customer_phone": "+919876543210",
-        "delivery_address": "Room 402",
+        "delivery_address": "Check-in: Dec 25, 2 guests",
         "idempotency_key": "idem-order-1",
-        "items": [{"item_name": "Paneer Tikka", "quantity": 2}],
+        "items": [{"item_name": "Deluxe King Room", "quantity": 2}],
     }
     r1 = client.post("/api/v1/orders", json=payload)
     assert r1.status_code == 201
     order_id = r1.json()["id"]
-    assert r1.json()["subtotal"] == 640.0
+    assert r1.json()["subtotal"] == 9000.0
 
     # Duplicate idempotency key returns same order
     r2 = client.post("/api/v1/orders", json=payload)
@@ -89,27 +89,34 @@ def test_order_idempotency_and_status_updates(client):
         assert u.status_code == 200
         assert u.json()["order_status"] == st
 
+    # Verify DB room availability decremented from 5 -> 4 on booking, and restores on Cancel
+    rooms = client.get("/api/v1/menu?search=Deluxe%20King%20Room").json()
+    assert rooms[0]["available_rooms"] == 4
+    client.patch(f"/api/v1/orders/{order_id}/status", json={"order_status": "Cancelled"})
+    rooms_after = client.get("/api/v1/menu?search=Deluxe%20King%20Room").json()
+    assert rooms_after[0]["available_rooms"] == 5
+
 
 def test_voice_agent_workflow_and_call_history(client):
     agents = client.get("/api/v1/agents").json()
     assert len(agents) >= 1
     agent_id = agents[0]["id"]
 
-    # Ask for unavailable item
+    # Ask for sold-out room type
     t1 = client.post(
         f"/api/v1/agents/{agent_id}/test",
-        json={"message": "I want Mushroom Tikka"},
+        json={"message": "I want Deluxe Sea View Room"},
     )
     assert t1.status_code == 200
     assert "unavailable" in t1.json()["reply_text"].lower()
     sid = t1.json()["session_id"]
 
-    # Order available item + details + confirm
+    # Book available room + details + confirm
     t2 = client.post(
         f"/api/v1/agents/{agent_id}/test",
         json={
             "session_id": sid,
-            "message": "Give me 2 Cold Coffee for Room 108, my name is Vikram",
+            "message": "Book 2 Standard Single Room, check-in Dec 28, my name is Vikram",
         },
     )
     assert t2.status_code == 200

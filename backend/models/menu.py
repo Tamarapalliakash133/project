@@ -19,6 +19,8 @@ class MenuItem(Base):
     category = Column(String(60), nullable=False, index=True)
     price = Column(Float, nullable=False)
     is_available = Column(Boolean, default=True, nullable=False)
+    total_rooms = Column(Integer, default=5, nullable=False)
+    available_rooms = Column(Integer, default=5, nullable=False)
     alternatives = Column(String(255), default="")
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)

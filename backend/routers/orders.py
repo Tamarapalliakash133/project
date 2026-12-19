@@ -9,7 +9,7 @@ from database.connection import get_db
 from models.business import Business
 from models.order import Order
 from schemas.order import OrderCreate, OrderOut, OrderStatusUpdate, OrderUpdate
-from services.order_service import create_order_idempotent, serialize_order
+from services.order_service import create_order_idempotent, restore_rooms_on_cancel, serialize_order
 from websocket.dashboard import dashboard_ws_manager
 
 router = APIRouter(prefix="/api/v1/orders", tags=["Orders"])
@@ -158,7 +158,10 @@ async def update_order_status(
     if not order:
         raise HTTPException(status_code=404, detail="Order not found.")
 
+    prev_status = order.order_status
     order.order_status = payload.order_status
+    if payload.order_status == "Cancelled" and prev_status != "Cancelled":
+        restore_rooms_on_cancel(db, order)
     db.commit()
     db.refresh(order)
 

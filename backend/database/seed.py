@@ -7,74 +7,65 @@ from models.business import Business, PhoneNumber
 from models.menu import MenuItem
 
 DEFAULT_HOURS = {
-    "monday": {"open": "07:00", "close": "23:00", "closed": False},
-    "tuesday": {"open": "07:00", "close": "23:00", "closed": False},
-    "wednesday": {"open": "07:00", "close": "23:00", "closed": False},
-    "thursday": {"open": "07:00", "close": "23:00", "closed": False},
-    "friday": {"open": "07:00", "close": "23:30", "closed": False},
-    "saturday": {"open": "07:00", "close": "23:30", "closed": False},
-    "sunday": {"open": "07:00", "close": "23:00", "closed": False},
+    "monday": {"open": "00:00", "close": "23:59", "closed": False},
+    "tuesday": {"open": "00:00", "close": "23:59", "closed": False},
+    "wednesday": {"open": "00:00", "close": "23:59", "closed": False},
+    "thursday": {"open": "00:00", "close": "23:59", "closed": False},
+    "friday": {"open": "00:00", "close": "23:59", "closed": False},
+    "saturday": {"open": "00:00", "close": "23:59", "closed": False},
+    "sunday": {"open": "00:00", "close": "23:59", "closed": False},
 }
 
-DEFAULT_MENU = [
-    ("Paneer Tikka", "Starters", "Char-grilled cottage cheese cubes marinated in spiced yogurt.", 320.0, True, "Crispy Corn, Veg Spring Rolls"),
-    ("Veg Spring Rolls", "Starters", "Crispy golden rolls stuffed with spiced julienned vegetables.", 240.0, True, "Crispy Corn, Paneer Tikka"),
-    ("Chicken 65", "Starters", "Crispy South Indian spiced fried chicken bites.", 360.0, True, "Butter Chicken"),
-    ("Crispy Corn", "Starters", "Golden fried sweet corn tossed with scallions and black pepper.", 260.0, True, "Paneer Tikka, Veg Spring Rolls"),
-    ("Mushroom Tikka", "Starters", "Tandoor-roasted button mushrooms with bell peppers.", 290.0, False, "Paneer Tikka, Crispy Corn"),
-    ("Butter Chicken", "Main Course", "Tender tandoori chicken simmered in rich tomato-butter gravy.", 440.0, True, "Chicken Tikka Masala"),
-    ("Chicken Tikka Masala", "Main Course", "Char-grilled chicken tikka cooked in spiced onion-tomato masala.", 430.0, True, "Butter Chicken"),
-    ("Paneer Butter Masala", "Main Course", "Soft paneer cubes in a creamy spiced tomato and cashew gravy.", 380.0, True, "Dal Makhani"),
-    ("Dal Makhani", "Main Course", "Slow-cooked black lentils finished with cream and butter.", 310.0, True, "Paneer Butter Masala"),
-    ("Hyderabadi Chicken Biryani", "Breads & Rice", "Aromatic basmati rice layered with spiced chicken and saffron.", 420.0, True, "Veg Dum Biryani, Jeera Rice"),
-    ("Veg Dum Biryani", "Breads & Rice", "Fragrant basmati rice cooked with seasonal vegetables and herbs.", 340.0, True, "Jeera Rice"),
-    ("Jeera Rice", "Breads & Rice", "Steamed basmati rice tempered with roasted cumin seeds and ghee.", 190.0, True, "Veg Dum Biryani"),
-    ("Garlic Naan", "Breads & Rice", "Tandoor-baked flatbread brushed with roasted garlic butter.", 90.0, True, "Butter Roti, Tandoori Roti"),
-    ("Butter Roti", "Breads & Rice", "Whole wheat tandoori roti topped with melted butter.", 60.0, True, "Garlic Naan, Tandoori Roti"),
-    ("Tandoori Roti", "Breads & Rice", "Traditional whole wheat flatbread baked in a clay tandoor.", 50.0, True, "Butter Roti, Garlic Naan"),
-    ("Masala Chai", "Beverages", "Freshly brewed Indian spiced tea with cardamom and ginger.", 95.0, True, "Cold Coffee, Fresh Lime Soda"),
-    ("Cold Coffee", "Beverages", "Chilled blended espresso with creamy milk and chocolate drizzle.", 170.0, True, "Masala Chai, Fresh Lime Soda"),
-    ("Fresh Lime Soda", "Beverages", "Chilled sparkling lime drink (sweet or salted).", 120.0, True, "Cold Coffee, Masala Chai"),
-    ("Mango Lassi", "Beverages", "Chilled creamy yogurt smoothie blended with Alphonso mango.", 160.0, False, "Fresh Lime Soda, Cold Coffee"),
-    ("Gulab Jamun", "Desserts", "Warm milk-solid dumplings soaked in cardamom rose syrup (2 pcs).", 150.0, True, "Chocolate Brownie, Ice Cream Sundae"),
-    ("Chocolate Brownie", "Desserts", "Warm fudgy walnut brownie served with vanilla ice cream.", 220.0, True, "Gulab Jamun, Ice Cream Sundae"),
-    ("Ice Cream Sundae", "Desserts", "Two scoops of vanilla & chocolate ice cream with hot fudge and nuts.", 200.0, True, "Chocolate Brownie, Gulab Jamun"),
+DEFAULT_ROOMS = [
+    ("Standard Single Room", "Standard", "Cozy room with 1 queen bed, high-speed Wi-Fi, and complimentary breakfast.", 2500.0, True, "Standard Double Room, Deluxe King Room"),
+    ("Standard Double Room", "Standard", "Comfortable room with 2 double beds, work desk, and city view.", 3200.0, True, "Deluxe King Room, Standard Single Room"),
+    ("Deluxe King Room", "Deluxe", "Spacious room with king-size bed, rain shower, mini-bar, and balcony.", 4500.0, True, "Deluxe Twin Room, Executive Suite"),
+    ("Deluxe Twin Room", "Deluxe", "Elegant room with twin beds, lounge seating, and pool view.", 4600.0, True, "Deluxe King Room, Junior Suite"),
+    ("Deluxe Sea View Room", "Deluxe", "Premium ocean-facing deluxe room with private balcony.", 5500.0, False, "Deluxe King Room, Executive Suite"),
+    ("Junior Suite", "Suite", "Open-plan suite with separate seating area, king bed, and bathtub.", 6500.0, True, "Executive Suite, Deluxe King Room"),
+    ("Family Connecting Room", "Suite", "Two interconnecting rooms ideal for families, sleeps up to 4 guests.", 6800.0, True, "Executive Suite, Deluxe Twin Room"),
+    ("Executive Suite", "Suite", "Luxury suite with living room, workspace, club lounge access, and breakfast.", 7500.0, True, "Junior Suite, Garden Pool Villa"),
+    ("Garden Pool Villa", "Villa", "Private standalone villa with plunge pool, garden patio, and butler service.", 12000.0, True, "Executive Suite"),
+    ("Presidential Suite", "Villa", "Top-floor two-bedroom penthouse suite with panoramic terrace and dining area.", 15000.0, False, "Garden Pool Villa, Executive Suite"),
 ]
 
 
 def seed_database(db: Session) -> None:
-    """Seed initial business, voice agent, Exotel config, and menu items (no fake orders)."""
+    """Seed initial hotel business, room booking voice agent, Exotel config, and room inventory."""
     business = db.query(Business).order_by(Business.id.asc()).first()
     if not business:
         business = Business(
             name="The Grand Horizon Hotel",
-            email="orders@grandhorizon.com",
+            email="reservations@grandhorizon.com",
             phone="+91-80-4000-1234",
             address="100 MG Road, Bengaluru 560001",
             timezone="Asia/Kolkata",
             operating_hours_json=json.dumps(DEFAULT_HOURS),
             delivery_available=True,
             delivery_charges=0.0,
-            minimum_order_amount=150.0,
+            minimum_order_amount=0.0,
         )
         db.add(business)
         db.commit()
         db.refresh(business)
 
-    if db.query(Agent).filter(Agent.business_id == business.id).count() == 0:
+    agent = db.query(Agent).filter(Agent.business_id == business.id).first()
+    room_greeting = (
+        f"Thank you for calling {business.name}. "
+        "Which language would you prefer to speak in — English, Hindi, Telugu, Tamil, or Kannada?"
+    )
+    room_prompt = (
+        "You are a warm, polite hotel front-desk reservations agent. "
+        "First ask the caller which language they prefer, then speak ONLY in that chosen language for the entire call. "
+        "Share available room types, bed capacities, and nightly rates, suggest alternatives if sold out or too small for the group, "
+        "collect guest name, phone, room type, nights, check-in date, and special requests, read back the total, and confirm."
+    )
+    if not agent:
         agent = Agent(
             business_id=business.id,
-            name="Horizon AI Concierge",
-            system_prompt=(
-                "You are a warm, polite AI voice ordering assistant. Speak strictly in English. "
-                "Answer questions about the menu, suggest alternatives for unavailable items, "
-                "collect customer name, phone, items, quantities, and exact full delivery address "
-                "(house/flat, street, area, landmark), read back the total bill in rupees, and ask for confirmation."
-            ),
-            greeting_message=(
-                f"Thank you for calling {business.name}. I am your AI dining assistant. "
-                "Would you like to hear today's menu or place an order?"
-            ),
+            name="Hotel Room Booking Concierge",
+            system_prompt=room_prompt,
+            greeting_message=room_greeting,
             language="en-IN",
             voice=settings.RAPIDROUTER_TTS_VOICE,
             model=settings.RAPIDROUTER_LLM_MODEL,
@@ -84,6 +75,11 @@ def seed_database(db: Session) -> None:
             status="active",
         )
         db.add(agent)
+        db.commit()
+    elif "dining assistant" in (agent.greeting_message or "").lower() or "which language" not in (agent.greeting_message or "").lower():
+        agent.name = "Hotel Room Booking Concierge"
+        agent.greeting_message = room_greeting
+        agent.system_prompt = room_prompt
         db.commit()
 
     if db.query(PhoneNumber).filter(PhoneNumber.business_id == business.id).count() == 0:
@@ -102,13 +98,24 @@ def seed_database(db: Session) -> None:
         db.add(phone)
         db.commit()
 
+    # Transition legacy restaurant menu items if present
+    has_legacy_food = (
+        db.query(MenuItem)
+        .filter(MenuItem.business_id == business.id, MenuItem.name == "Paneer Tikka")
+        .first()
+    )
+    if has_legacy_food:
+        db.query(MenuItem).filter(MenuItem.business_id == business.id).delete()
+        db.commit()
+
     existing_names = {
         m.name.lower()
         for m in db.query(MenuItem.name).filter(MenuItem.business_id == business.id).all()
     }
     added = False
-    for name, category, desc, price, avail, alts in DEFAULT_MENU:
+    for name, category, desc, price, avail, alts in DEFAULT_ROOMS:
         if name.lower() not in existing_names:
+            room_count = 5 if avail else 0
             db.add(
                 MenuItem(
                     business_id=business.id,
@@ -117,6 +124,8 @@ def seed_database(db: Session) -> None:
                     description=desc,
                     price=price,
                     is_available=avail,
+                    total_rooms=5,
+                    available_rooms=room_count,
                     alternatives=alts,
                 )
             )
