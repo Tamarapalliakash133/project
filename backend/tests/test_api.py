@@ -153,18 +153,19 @@ def test_dashboard_analytics_and_websockets(client):
     with client.websocket_connect("/ws/dashboard?business_id=1") as ws:
         assert ws is not None
 
-    with client.websocket_connect("/ws/exotel/media") as exo_ws:
-        exo_ws.send_json({"event": "connected", "protocol": "call"})
-        exo_ws.send_json(
-            {
-                "event": "start",
-                "stream_sid": "stream-test-1",
-                "start": {
+    for ws_path in ["/exotel/media", "/ws/exotel/media"]:
+        with client.websocket_connect(ws_path) as exo_ws:
+            exo_ws.send_json({"event": "connected", "protocol": "call"})
+            exo_ws.send_json(
+                {
+                    "event": "start",
                     "stream_sid": "stream-test-1",
-                    "call_sid": "exo-call-ws-1",
-                    "from": "+919988776655",
-                    "to": "+918012345678",
-                },
-            }
-        )
-        exo_ws.send_json({"event": "stop", "stream_sid": "stream-test-1"})
+                    "start": {
+                        "stream_sid": "stream-test-1",
+                        "call_sid": "exo-call-ws-1",
+                        "from": "+919988776655",
+                        "to": "+918012345678",
+                    },
+                }
+            )
+            exo_ws.send_json({"event": "stop", "stream_sid": "stream-test-1"})

@@ -18,10 +18,11 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+@router.websocket("/exotel/media")
 @router.websocket("/ws/exotel/media")
 async def exotel_media_websocket(websocket: WebSocket):
     """
-    Exotel Voicebot WebSocket protocol handler (wss://<backend>/ws/exotel/media).
+    Exotel Voicebot WebSocket protocol handler (/exotel/media and /ws/exotel/media).
     Handles: connected, start, media (base64 linear16 8kHz PCM), dtmf, and stop events.
     """
     await websocket.accept()
