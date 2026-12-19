@@ -165,7 +165,30 @@ def test_dashboard_analytics_and_websockets(client):
                         "call_sid": "exo-call-ws-1",
                         "from": "+919988776655",
                         "to": "+918012345678",
+                        "media_format": {"encoding": "linear16", "sample_rate": 8000},
                     },
                 }
             )
             exo_ws.send_json({"event": "stop", "stream_sid": "stream-test-1"})
+
+
+def test_audio_conversion_to_exotel_pcm():
+    import io
+    import wave
+    from services.audio_handler import chunk_pcm, convert_audio_to_exotel_pcm
+
+    # Create a 24kHz stereo 16-bit WAV (0.5s = 12000 frames)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(24000)
+        wf.writeframes(b"\x10\x00\x20\x00" * 12000)
+
+    pcm = convert_audio_to_exotel_pcm(buf.getvalue(), target_sample_rate=8000)
+    assert not pcm.startswith(b"RIFF")
+    # 0.5s at 8kHz mono 16-bit = 8000 bytes
+    assert 7900 <= len(pcm) <= 8100
+    assert len(pcm) % 2 == 0
+    chunks = chunk_pcm(pcm, chunk_size=3200)
+    assert len(chunks) == 3

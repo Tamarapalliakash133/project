@@ -100,6 +100,7 @@ class VoiceAgentAdapter:
             "model": settings.RAPIDROUTER_TTS_MODEL,
             "input": cleaned,
             "voice": selected_voice,
+            "response_format": "wav",
         }
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:

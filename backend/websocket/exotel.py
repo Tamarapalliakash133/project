@@ -9,13 +9,57 @@ from models.agent import Agent
 from models.business import Business, PhoneNumber
 from models.call import Call
 from schemas.order import OrderCreate, OrderItemIn
-from services.audio_handler import chunk_pcm, decode_exotel_media, encode_exotel_media, pcm16_to_wav
+from services.audio_handler import (
+    chunk_pcm,
+    convert_audio_to_exotel_pcm,
+    decode_exotel_media,
+    encode_exotel_media,
+    pcm16_to_wav,
+)
 from services.order_service import create_order_idempotent, serialize_order
 from services.voice_agent import voice_agent
 from websocket.dashboard import dashboard_ws_manager
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+async def _send_tts_to_exotel(
+    websocket: WebSocket,
+    stream_sid: str,
+    tts_bytes: bytes,
+    target_sample_rate: int,
+    sequence_number: int,
+) -> int:
+    """Convert TTS audio to raw Exotel PCM (mono 16-bit LE) and stream in 200ms chunks."""
+    pcm_bytes = convert_audio_to_exotel_pcm(tts_bytes, target_sample_rate=target_sample_rate)
+    if not pcm_bytes:
+        return sequence_number
+
+    chunk_size = int(target_sample_rate * 2 * 0.2)  # 200ms of 16-bit mono PCM (3200 bytes at 8kHz)
+    for frame in chunk_pcm(pcm_bytes, chunk_size=chunk_size):
+        sequence_number += 1
+        await websocket.send_text(
+            json.dumps(
+                {
+                    "event": "media",
+                    "stream_sid": stream_sid,
+                    "sequence_number": str(sequence_number),
+                    "media": {"payload": encode_exotel_media(frame)},
+                }
+            )
+        )
+
+    await websocket.send_text(
+        json.dumps(
+            {
+                "event": "mark",
+                "stream_sid": stream_sid,
+                "mark": {"name": f"tts_done_{sequence_number}"},
+            }
+        )
+    )
+    return sequence_number
 
 
 @router.websocket("/exotel/media")
@@ -32,6 +76,8 @@ async def exotel_media_websocket(websocket: WebSocket):
     caller_number = "+910000000000"
     business_id = 1
     call_db_id = None
+    target_sample_rate = 8000
+    outbound_seq = 0
     pcm_buffer = bytearray()
     history = []
     order_state = {"items": []}
@@ -52,6 +98,12 @@ async def exotel_media_websocket(websocket: WebSocket):
                 call_sid = start_data.get("call_sid") or call_sid
                 caller_number = start_data.get("from") or caller_number
                 to_number = start_data.get("to") or ""
+                media_format = start_data.get("media_format") or {}
+                if media_format.get("sample_rate"):
+                    try:
+                        target_sample_rate = int(media_format["sample_rate"])
+                    except (TypeError, ValueError):
+                        target_sample_rate = 8000
 
                 db = SessionLocal()
                 try:
@@ -112,16 +164,9 @@ async def exotel_media_websocket(websocket: WebSocket):
                         greeting, voice=agent.voice if agent else None
                     )
                     if tts_bytes:
-                        for frame in chunk_pcm(tts_bytes):
-                            await websocket.send_text(
-                                json.dumps(
-                                    {
-                                        "event": "media",
-                                        "stream_sid": stream_sid,
-                                        "media": {"payload": encode_exotel_media(frame)},
-                                    }
-                                )
-                            )
+                        outbound_seq = await _send_tts_to_exotel(
+                            websocket, stream_sid, tts_bytes, target_sample_rate, outbound_seq
+                        )
                 finally:
                     db.close()
 
@@ -131,9 +176,9 @@ async def exotel_media_websocket(websocket: WebSocket):
                 if payload_b64:
                     pcm_buffer.extend(decode_exotel_media(payload_b64))
 
-                # Process utterance every ~3 seconds (48,000 bytes at 8kHz 16-bit mono)
-                if len(pcm_buffer) >= 48000:
-                    wav_bytes = pcm16_to_wav(bytes(pcm_buffer), sample_rate=8000)
+                # Process utterance every ~3 seconds (target_sample_rate * 2 bytes/sample * 3s)
+                if len(pcm_buffer) >= target_sample_rate * 2 * 3:
+                    wav_bytes = pcm16_to_wav(bytes(pcm_buffer), sample_rate=target_sample_rate)
                     pcm_buffer.clear()
 
                     db = SessionLocal()
@@ -203,16 +248,9 @@ async def exotel_media_websocket(websocket: WebSocket):
                                 reply_text, voice=agent.voice if agent else None
                             )
                             if tts_bytes:
-                                for frame in chunk_pcm(tts_bytes):
-                                    await websocket.send_text(
-                                        json.dumps(
-                                            {
-                                                "event": "media",
-                                                "stream_sid": stream_sid,
-                                                "media": {"payload": encode_exotel_media(frame)},
-                                            }
-                                        )
-                                    )
+                                outbound_seq = await _send_tts_to_exotel(
+                                    websocket, stream_sid, tts_bytes, target_sample_rate, outbound_seq
+                                )
                     except Exception as exc:
                         logger.warning("Exotel media processing error: %s", exc)
                     finally:
