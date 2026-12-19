@@ -241,3 +241,11 @@ def test_tts_json_base64_and_invalid_extraction():
     # Empty body returns None safely
     empty_resp = httpx.Response(200, headers={"content-type": "audio/wav"}, content=b"")
     assert VoiceAgentAdapter._extract_tts_audio_bytes(empty_resp) is None
+
+    # STT wrapped envelope: {"ok": true, "data": {"transcript": "yes"}}
+    stt_wrapped = httpx.Response(
+        200,
+        headers={"content-type": "application/json"},
+        json={"ok": True, "data": {"transcript": "yes I want Paneer Tikka"}},
+    )
+    assert VoiceAgentAdapter._extract_stt_transcript(stt_wrapped) == "yes I want Paneer Tikka"

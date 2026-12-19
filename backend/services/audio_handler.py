@@ -74,9 +74,11 @@ def convert_audio_to_exotel_pcm(audio_bytes: bytes, target_sample_rate: int = 80
         pcm_chunks: List[bytes] = []
         for frame in container.decode(audio=0):
             for rf in resampler.resample(frame):
-                pcm_chunks.append(bytes(rf.planes[0]))
+                valid_bytes = rf.samples * rf.format.bytes * len(rf.layout.channels)
+                pcm_chunks.append(bytes(rf.planes[0])[:valid_bytes])
         for rf in resampler.resample(None):
-            pcm_chunks.append(bytes(rf.planes[0]))
+            valid_bytes = rf.samples * rf.format.bytes * len(rf.layout.channels)
+            pcm_chunks.append(bytes(rf.planes[0])[:valid_bytes])
 
         pcm = b"".join(pcm_chunks)
         if len(pcm) % 2 != 0:

@@ -27,6 +27,25 @@ class VoiceAgentAdapter:
     and also supports forwarding to an external AGENT_ENDPOINT if configured.
     """
 
+    @staticmethod
+    def _extract_stt_transcript(resp: httpx.Response) -> str:
+        payload = resp.json()
+        target = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        transcript = ""
+        for key in ("transcript", "text", "data"):
+            val = target.get(key)
+            if isinstance(val, str) and val.strip():
+                transcript = val.strip()
+                break
+        logger.info(
+            "STT response: status=%s, keys=%s, data_keys=%s, transcript=%r",
+            resp.status_code,
+            list(payload.keys()),
+            list(target.keys()) if target is not payload else None,
+            transcript,
+        )
+        return transcript
+
     async def speech_to_text(self, audio_bytes: bytes, filename: str = "audio.wav") -> str:
         if not settings.is_rapidrouter_configured:
             raise RuntimeError("RAPIDROUTER_API_KEY is not configured in backend/.env.")
@@ -46,8 +65,7 @@ class VoiceAgentAdapter:
             if resp.status_code >= 400:
                 logger.warning("RapidRouter STT error %s: %s", resp.status_code, resp.text)
             resp.raise_for_status()
-            payload = resp.json()
-            return (payload.get("text") or payload.get("transcript") or "").strip()
+            return self._extract_stt_transcript(resp)
 
     async def text_to_speech(self, text: str, voice: Optional[str] = None) -> Optional[str]:
         cleaned = text.strip()[:500]
