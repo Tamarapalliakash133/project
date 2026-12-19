@@ -222,6 +222,14 @@ def test_tts_json_base64_and_invalid_extraction():
     )
     assert VoiceAgentAdapter._extract_tts_audio_bytes(json_resp) == wav_bytes
 
+    # RapidRouter wrapped envelope: {"ok": true, "data": {"audios": ["<base64>"]}}
+    wrapped_resp = httpx.Response(
+        200,
+        headers={"content-type": "application/json"},
+        json={"ok": True, "data": {"audios": [b64_wav]}},
+    )
+    assert VoiceAgentAdapter._extract_tts_audio_bytes(wrapped_resp) == wav_bytes
+
     # Invalid base64 returns None safely
     bad_b64_resp = httpx.Response(
         200,

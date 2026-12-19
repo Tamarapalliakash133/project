@@ -111,21 +111,28 @@ class VoiceAgentAdapter:
                 logger.error("Failed to parse JSON TTS response: %s", exc)
                 return None
 
+            target = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+
             b64_audio = None
             field_found = None
-            if isinstance(payload.get("audios"), list) and payload["audios"]:
-                b64_audio = payload["audios"][0]
+            if isinstance(target.get("audios"), list) and target["audios"]:
+                b64_audio = target["audios"][0]
                 field_found = "audios[0]"
-            elif isinstance(payload.get("audio"), str) and payload["audio"]:
-                b64_audio = payload["audio"]
-                field_found = "audio"
-            elif isinstance(payload.get("data"), str) and payload["data"]:
-                b64_audio = payload["data"]
-                field_found = "data"
+            else:
+                for key in ("audio", "audio_b64", "audio_base64", "b64_json", "data"):
+                    val = target.get(key)
+                    if isinstance(val, str) and val:
+                        b64_audio = val
+                        field_found = key
+                        break
 
             logger.info("TTS JSON audio field=%s", field_found or "missing")
             if not b64_audio or not isinstance(b64_audio, str):
-                logger.warning("TTS JSON response missing valid audio field. Keys=%s", list(payload.keys()))
+                logger.warning(
+                    "TTS JSON response missing valid audio field. Keys=%s, DataKeys=%s",
+                    list(payload.keys()),
+                    list(target.keys()) if target is not payload else None,
+                )
                 return None
 
             if "," in b64_audio and b64_audio.startswith("data:"):
