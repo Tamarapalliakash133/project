@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     RAPIDROUTER_LLM_MODEL: str = "google/gemini-2.5-flash"
     RAPIDROUTER_STT_MODEL: str = "sarvam/saarika-v2"
     RAPIDROUTER_TTS_MODEL: str = "sarvam/bulbul-v3"
-    RAPIDROUTER_TTS_VOICE: str = "anushka"
+    RAPIDROUTER_TTS_VOICE: str = "ritu"
 
     # Optional external custom voice agent adapter
     AGENT_ENDPOINT: str = ""

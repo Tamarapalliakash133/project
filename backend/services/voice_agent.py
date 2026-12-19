@@ -1,3 +1,4 @@
+import base64
 import json
 import logging
 import re
@@ -31,12 +32,19 @@ class VoiceAgentAdapter:
             raise RuntimeError("RAPIDROUTER_API_KEY is not configured in backend/.env.")
 
         url = f"{settings.RAPIDROUTER_BASE_URL.rstrip('/')}/audio/transcriptions"
-        headers = {"Authorization": f"Bearer {settings.RAPIDROUTER_API_KEY}"}
-        files = {"file": (filename, audio_bytes, "audio/wav")}
-        data = {"model": settings.RAPIDROUTER_STT_MODEL}
+        headers = {
+            "Authorization": f"Bearer {settings.RAPIDROUTER_API_KEY}",
+            "Content-Type": "application/json",
+        }
+        body = {
+            "model": settings.RAPIDROUTER_STT_MODEL,
+            "audio_b64": base64.b64encode(audio_bytes).decode("ascii"),
+        }
 
         async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(url, headers=headers, files=files, data=data)
+            resp = await client.post(url, headers=headers, json=body)
+            if resp.status_code >= 400:
+                logger.warning("RapidRouter STT error %s: %s", resp.status_code, resp.text)
             resp.raise_for_status()
             payload = resp.json()
             return (payload.get("text") or payload.get("transcript") or "").strip()
@@ -46,6 +54,10 @@ class VoiceAgentAdapter:
         if not cleaned or not settings.is_rapidrouter_configured:
             return None
 
+        selected_voice = voice or settings.RAPIDROUTER_TTS_VOICE
+        if selected_voice == "anushka" and "bulbul-v3" in settings.RAPIDROUTER_TTS_MODEL:
+            selected_voice = "ritu"
+
         url = f"{settings.RAPIDROUTER_BASE_URL.rstrip('/')}/audio/speech"
         headers = {
             "Authorization": f"Bearer {settings.RAPIDROUTER_API_KEY}",
@@ -54,12 +66,14 @@ class VoiceAgentAdapter:
         body = {
             "model": settings.RAPIDROUTER_TTS_MODEL,
             "input": cleaned,
-            "voice": voice or settings.RAPIDROUTER_TTS_VOICE,
+            "voice": selected_voice,
         }
 
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
                 resp = await client.post(url, headers=headers, json=body)
+                if resp.status_code >= 400:
+                    logger.warning("RapidRouter Sarvam TTS error %s: %s", resp.status_code, resp.text)
                 resp.raise_for_status()
                 file_name = f"{uuid.uuid4().hex}.mp3"
                 (AUDIO_DIR / file_name).write_bytes(resp.content)
@@ -72,6 +86,11 @@ class VoiceAgentAdapter:
         cleaned = text.strip()[:500]
         if not cleaned or not settings.is_rapidrouter_configured:
             return None
+
+        selected_voice = voice or settings.RAPIDROUTER_TTS_VOICE
+        if selected_voice == "anushka" and "bulbul-v3" in settings.RAPIDROUTER_TTS_MODEL:
+            selected_voice = "ritu"
+
         url = f"{settings.RAPIDROUTER_BASE_URL.rstrip('/')}/audio/speech"
         headers = {
             "Authorization": f"Bearer {settings.RAPIDROUTER_API_KEY}",
@@ -80,11 +99,13 @@ class VoiceAgentAdapter:
         body = {
             "model": settings.RAPIDROUTER_TTS_MODEL,
             "input": cleaned,
-            "voice": voice or settings.RAPIDROUTER_TTS_VOICE,
+            "voice": selected_voice,
         }
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
                 resp = await client.post(url, headers=headers, json=body)
+                if resp.status_code >= 400:
+                    logger.warning("RapidRouter TTS bytes error %s: %s", resp.status_code, resp.text)
                 resp.raise_for_status()
                 return resp.content
         except Exception as exc:
