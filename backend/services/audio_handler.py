@@ -1,9 +1,10 @@
-import audioop
 import base64
 import io
 import logging
 import wave
 from typing import List
+
+import av
 
 logger = logging.getLogger(__name__)
 
@@ -29,52 +30,16 @@ def pcm16_to_wav(pcm_bytes: bytes, sample_rate: int = 8000) -> bytes:
     return buf.getvalue()
 
 
-def wav_to_pcm16(wav_bytes: bytes, target_sample_rate: int = 8000) -> bytes:
-    """
-    Extract raw PCM from a WAV container and convert to mono, signed 16-bit
-    little-endian PCM at target_sample_rate (no WAV header).
-    """
-    buf = io.BytesIO(wav_bytes)
-    with wave.open(buf, "rb") as wf:
-        nchannels = wf.getnchannels()
-        sampwidth = wf.getsampwidth()
-        framerate = wf.getframerate()
-        frames = wf.readframes(wf.getnframes())
-
-    if nchannels == 2:
-        frames = audioop.tomono(frames, sampwidth, 0.5, 0.5)
-    elif nchannels > 2:
-        # Downmix multi-channel by keeping first channel
-        step = sampwidth * nchannels
-        frames = b"".join(frames[i : i + sampwidth] for i in range(0, len(frames), step))
-
-    if sampwidth != 2:
-        frames = audioop.lin2lin(frames, sampwidth, 2)
-
-    if framerate != target_sample_rate:
-        frames, _ = audioop.ratecv(frames, 2, 1, framerate, target_sample_rate, None)
-
-    # Ensure 16-bit sample alignment
-    if len(frames) % 2 != 0:
-        frames = frames[:-1]
-    return frames
-
-
 def convert_audio_to_exotel_pcm(audio_bytes: bytes, target_sample_rate: int = 8000) -> bytes:
     """
-    Convert TTS output (WAV or MP3) into raw mono, signed 16-bit little-endian PCM
-    at target_sample_rate (default 8000 Hz) with NO container headers.
+    Convert TTS output (WAV, MP3, OGG, etc.) into raw mono, signed 16-bit
+    little-endian PCM at target_sample_rate (default 8000 Hz) with NO headers.
+    Uses PyAV so it works on Python 3.11 through 3.14+ without audioop.
     """
     if not audio_bytes:
         return b""
 
-    if audio_bytes[:4] == b"RIFF":
-        return wav_to_pcm16(audio_bytes, target_sample_rate=target_sample_rate)
-
-    # Decode MP3 / OGG / other compressed audio via PyAV
     try:
-        import av
-
         container = av.open(io.BytesIO(audio_bytes))
         resampler = av.AudioResampler(
             format="s16",
@@ -83,10 +48,8 @@ def convert_audio_to_exotel_pcm(audio_bytes: bytes, target_sample_rate: int = 80
         )
         pcm_chunks: List[bytes] = []
         for frame in container.decode(audio=0):
-            resampled_frames = resampler.resample(frame)
-            for rf in resampled_frames:
+            for rf in resampler.resample(frame):
                 pcm_chunks.append(rf.to_ndarray().tobytes())
-        # Flush resampler
         for rf in resampler.resample(None):
             pcm_chunks.append(rf.to_ndarray().tobytes())
 
