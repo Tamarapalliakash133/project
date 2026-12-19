@@ -28,28 +28,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-_FILLER_PHRASES = [
-    "Just a moment, let me check that for you.",
-    "One second please, checking our availability.",
-    "Sure, give me a moment while I check.",
-]
-_FILLER_PCM_CACHE: dict[int, bytes] = {}
-
-
-async def _get_filler_pcm(idx: int, voice: Optional[str], target_sample_rate: int) -> bytes:
-    """Return cached 8kHz PCM for a quick conversational filler phrase."""
-    if idx in _FILLER_PCM_CACHE:
-        return _FILLER_PCM_CACHE[idx]
-    phrase = _FILLER_PHRASES[idx % len(_FILLER_PHRASES)]
-    tts_bytes = await voice_agent.text_to_speech_bytes(phrase, voice=voice)
-    if not tts_bytes:
-        return b""
-    pcm = convert_audio_to_exotel_pcm(tts_bytes, target_sample_rate=target_sample_rate)
-    if pcm:
-        _FILLER_PCM_CACHE[idx] = pcm
-    return pcm
-
-
 async def _stream_pcm_to_exotel(
     websocket: WebSocket,
     stream_sid: str,
@@ -131,23 +109,35 @@ async def exotel_media_websocket(websocket: WebSocket):
     seq_state = {"seq": 0}
     tts_task: Optional[asyncio.Task] = None
     is_ai_speaking = False
-    barge_in_bytes = 0
-    filler_turn = 0
+    # This short VAD runs only during playback.  It confirms a caller's voice
+    # quickly enough to interrupt TTS, while the regular VAD below captures
+    # and endpoints the complete utterance after the interruption.
+    barge_vad = VoiceActivityDetector(
+        sample_rate=target_sample_rate,
+        speech_threshold=450,
+        min_speech_ms=60,
+        endpoint_silence_ms=550,
+        pre_roll_ms=0,
+    )
+    barge_in_pcm: list[bytes] = []
     vad = VoiceActivityDetector(sample_rate=target_sample_rate, endpoint_silence_ms=550)
 
     def _mark_tts_done() -> None:
         nonlocal is_ai_speaking
         is_ai_speaking = False
+        barge_vad.reset()
+        barge_in_pcm.clear()
 
     async def _start_tts(tts_bytes: bytes) -> None:
-        nonlocal tts_task, is_ai_speaking, barge_in_bytes
+        nonlocal tts_task, is_ai_speaking
         if tts_task and not tts_task.done():
             tts_task.cancel()
             try:
                 await tts_task
             except asyncio.CancelledError:
                 pass
-        barge_in_bytes = 0
+        barge_vad.reset()
+        barge_in_pcm.clear()
         is_ai_speaking = True
         tts_task = asyncio.create_task(
             _stream_tts_to_exotel(
@@ -180,6 +170,7 @@ async def exotel_media_websocket(websocket: WebSocket):
                     except (TypeError, ValueError):
                         target_sample_rate = 8000
                 vad.set_sample_rate(target_sample_rate)
+                barge_vad.set_sample_rate(target_sample_rate)
 
                 db = SessionLocal()
                 try:
@@ -247,7 +238,8 @@ async def exotel_media_websocket(websocket: WebSocket):
             elif event == "mark":
                 # Exotel finished playing a TTS segment
                 is_ai_speaking = False
-                barge_in_bytes = 0
+                barge_vad.reset()
+                barge_in_pcm.clear()
 
             elif event == "media":
                 media_obj = msg.get("media") or {}
@@ -257,13 +249,16 @@ async def exotel_media_websocket(websocket: WebSocket):
 
                 pcm_chunk = decode_exotel_media(payload_b64)
 
-                # Barge-in detection while AI is speaking
+                # Strict barge-in VAD: do not continue agent audio after the
+                # caller has spoken for 60 ms.  Buffer those opening frames so
+                # the normal VAD receives the full user utterance.
                 if is_ai_speaking:
-                    if has_speech(pcm_chunk, min_avg_amp=650):
-                        barge_in_bytes += len(pcm_chunk)
-                        # ~200ms of clear user speech interrupts the AI immediately
-                        if barge_in_bytes >= int(target_sample_rate * 2 * 0.2):
-                            logger.info("User barge-in detected; interrupting AI playback.")
+                    if has_speech(pcm_chunk, min_avg_amp=barge_vad.speech_threshold):
+                        barge_in_pcm.append(pcm_chunk)
+                        barge_vad.process_chunk(pcm_chunk)
+                        if barge_vad.speech_started:
+                            logger.info("Caller speech detected; stopping AI playback for barge-in.")
+                            opening_speech = list(barge_in_pcm)
                             if tts_task and not tts_task.done():
                                 tts_task.cancel()
                                 try:
@@ -271,11 +266,15 @@ async def exotel_media_websocket(websocket: WebSocket):
                                 except asyncio.CancelledError:
                                     pass
                             is_ai_speaking = False
-                            barge_in_bytes = 0
+
+                            barge_in_pcm.clear()
+                            barge_vad.reset()
                             vad.reset()
-                            vad.process_chunk(pcm_chunk)
+                            for opening_chunk in opening_speech:
+                                vad.process_chunk(opening_chunk)
                     else:
-                        barge_in_bytes = 0
+                        barge_vad.reset()
+                        barge_in_pcm.clear()
                     continue
 
                 utterance_pcm = vad.process_chunk(pcm_chunk)
@@ -292,27 +291,9 @@ async def exotel_media_websocket(websocket: WebSocket):
                         )
                         agent_voice = agent.voice if agent else None
 
-                        # Play cached quick filler immediately if already warmed, while STT+LLM run
-                        filler_task: Optional[asyncio.Task] = None
-                        if filler_turn in _FILLER_PCM_CACHE:
-                            filler_pcm = _FILLER_PCM_CACHE[filler_turn]
-                            filler_task = asyncio.create_task(
-                                _stream_pcm_to_exotel(
-                                    websocket,
-                                    stream_sid,
-                                    filler_pcm,
-                                    target_sample_rate,
-                                    seq_state,
-                                    send_clear_on_cancel=False,
-                                )
-                            )
-                        else:
-                            # Warm cache in background for future turns without blocking
-                            asyncio.create_task(
-                                _get_filler_pcm(filler_turn, agent_voice, target_sample_rate)
-                            )
-                        filler_turn = (filler_turn + 1) % len(_FILLER_PHRASES)
-
+                        # Do not play a filler while STT/LLM work is in progress:
+                        # the receive loop is occupied during that work, so such
+                        # audio could not be interrupted promptly by VAD.
                         transcript = await voice_agent.speech_to_text(wav_bytes, filename="exotel.wav")
                         if transcript:
                             history.append({"role": "user", "text": transcript})
@@ -359,7 +340,9 @@ async def exotel_media_websocket(websocket: WebSocket):
                                             business_id=business_id,
                                         )
                                 except ValueError as exc:
-                                    reply_text = f"Before confirming: {exc} What would you like instead?"
+                                    logger.warning("Booking validation failed for call %s: %s", call_sid, exc)
+                                    reply_text = voice_agent.booking_validation_reply(order_state)
+                                    history[-1]["text"] = reply_text
 
                             if call_db_id:
                                 call_rec = db.query(Call).filter(Call.id == call_db_id).first()
@@ -372,12 +355,8 @@ async def exotel_media_websocket(websocket: WebSocket):
                             tts_bytes = await voice_agent.text_to_speech_bytes(
                                 reply_text, voice=agent_voice, language_code=preferred_lang
                             )
-                            if filler_task and not filler_task.done():
-                                await filler_task
                             if tts_bytes:
                                 await _start_tts(tts_bytes)
-                        elif filler_task and not filler_task.done():
-                            filler_task.cancel()
                     except Exception as exc:
                         logger.warning("Exotel media processing error: %s", exc)
                     finally:

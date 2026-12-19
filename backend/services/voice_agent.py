@@ -19,6 +19,80 @@ AUDIO_DIR = BASE_DIR / "static" / "audio"
 AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
 
+# A language, once selected for a call, is part of the call state rather than
+# an LLM preference.  Keeping the supported values in one place lets us reject
+# an accidental language change from either an LLM or an external adapter.
+SUPPORTED_LANGUAGES = {
+    "en-IN": "English",
+    "hi-IN": "Hindi",
+    "te-IN": "Telugu",
+    "ta-IN": "Tamil",
+    "kn-IN": "Kannada",
+    "ml-IN": "Malayalam",
+    "mr-IN": "Marathi",
+    "bn-IN": "Bengali",
+    "gu-IN": "Gujarati",
+    "pa-IN": "Punjabi",
+}
+
+_LANGUAGE_ALIASES = {
+    "en-IN": ("english", "en"),
+    "hi-IN": ("hindi", "hindustani", "हिंदी", "हिन्दी"),
+    "te-IN": ("telugu", "తెలుగు"),
+    "ta-IN": ("tamil", "தமிழ்"),
+    "kn-IN": ("kannada", "ಕನ್ನಡ"),
+    "ml-IN": ("malayalam", "മലയാളം"),
+    "mr-IN": ("marathi", "मराठी"),
+    "bn-IN": ("bengali", "bangla", "বাংলা"),
+    "gu-IN": ("gujarati", "ગુજરાતી"),
+    "pa-IN": ("punjabi", "panjabi", "ਪੰਜਾਬੀ"),
+}
+
+# These are deliberately short, safe replies for cases where the LLM or a
+# downstream service fails after the caller has selected a language.  An error
+# path must never silently fall back to English and break the language lock.
+_LANGUAGE_SAFE_REPLIES = {
+    "en-IN": "I'm sorry, I'm having a brief connection issue. Please repeat your request.",
+    "hi-IN": "माफ़ कीजिए, कनेक्शन में थोड़ी समस्या है। कृपया अपनी बात फिर से कहें।",
+    "te-IN": "క్షమించండి, కనెక్షన్‌లో కొద్దిగా సమస్య ఉంది. దయచేసి మీ అభ్యర్థనను మళ్లీ చెప్పండి.",
+    "ta-IN": "மன்னிக்கவும், இணைப்பில் சிறிய சிக்கல் உள்ளது. தயவுசெய்து உங்கள் கோரிக்கையை மீண்டும் சொல்லுங்கள்.",
+    "kn-IN": "ಕ್ಷಮಿಸಿ, ಸಂಪರ್ಕದಲ್ಲಿ ಸ್ವಲ್ಪ ತೊಂದರೆಯಿದೆ. ದಯವಿಟ್ಟು ನಿಮ್ಮ ವಿನಂತಿಯನ್ನು ಮತ್ತೆ ತಿಳಿಸಿ.",
+    "ml-IN": "ക്ഷമിക്കണം, കണക്ഷനിൽ ചെറിയ പ്രശ്നമുണ്ട്. ദയവായി നിങ്ങളുടെ അഭ്യർത്ഥന വീണ്ടും പറയുക.",
+    "mr-IN": "माफ करा, कनेक्शनमध्ये थोडी अडचण आहे. कृपया आपली विनंती पुन्हा सांगा.",
+    "bn-IN": "দুঃখিত, সংযোগে সামান্য সমস্যা হয়েছে। অনুগ্রহ করে আপনার অনুরোধটি আবার বলুন।",
+    "gu-IN": "માફ કરશો, કનેક્શનમાં થોડી સમસ્યા છે. કૃપા કરીને તમારી વિનંતી ફરીથી કહો.",
+    "pa-IN": "ਮਾਫ਼ ਕਰਨਾ, ਕਨੈਕਸ਼ਨ ਵਿੱਚ ਥੋੜ੍ਹੀ ਸਮੱਸਿਆ ਹੈ। ਕਿਰਪਾ ਕਰਕੇ ਆਪਣੀ ਬੇਨਤੀ ਦੁਬਾਰਾ ਦੱਸੋ।",
+}
+
+_BOOKING_VALIDATION_REPLIES = {
+    "en-IN": "Before confirming, I need to correct one booking detail. What would you like to change?",
+    "hi-IN": "पुष्टि करने से पहले, मुझे बुकिंग की एक जानकारी ठीक करनी है। आप क्या बदलना चाहेंगे?",
+    "te-IN": "నిర్ధారించే ముందు, బుకింగ్‌లోని ఒక వివరాన్ని సరిచేయాలి. మీరు ఏమి మార్చాలనుకుంటున్నారు?",
+    "ta-IN": "உறுதிப்படுத்தும் முன், முன்பதிவின் ஒரு விவரத்தைச் சரிசெய்ய வேண்டும். எதை மாற்ற விரும்புகிறீர்கள்?",
+    "kn-IN": "ದೃಢೀಕರಿಸುವ ಮೊದಲು, ಬುಕಿಂಗ್‌ನ ಒಂದು ವಿವರವನ್ನು ಸರಿಪಡಿಸಬೇಕು. ನೀವು ಏನನ್ನು ಬದಲಾಯಿಸಲು ಬಯಸುತ್ತೀರಿ?",
+    "ml-IN": "സ്ഥിരീകരിക്കുന്നതിന് മുമ്പ്, ബുക്കിംഗിലെ ഒരു വിവരം തിരുത്തണം. നിങ്ങൾ എന്താണ് മാറ്റാൻ ആഗ്രഹിക്കുന്നത്?",
+    "mr-IN": "पुष्टी करण्यापूर्वी, बुकिंगमधील एक तपशील दुरुस्त करायचा आहे. आपण काय बदलू इच्छिता?",
+    "bn-IN": "নিশ্চিত করার আগে, বুকিংয়ের একটি তথ্য ঠিক করতে হবে। আপনি কী পরিবর্তন করতে চান?",
+    "gu-IN": "પુષ્ટિ કરતાં પહેલાં, બુકિંગની એક માહિતી સુધારવી છે. તમે શું બદલવા માંગો છો?",
+    "pa-IN": "ਪੁਸ਼ਟੀ ਕਰਨ ਤੋਂ ਪਹਿਲਾਂ, ਬੁਕਿੰਗ ਦੀ ਇੱਕ ਜਾਣਕਾਰੀ ਠੀਕ ਕਰਨੀ ਹੈ। ਤੁਸੀਂ ਕੀ ਬਦਲਣਾ ਚਾਹੁੰਦੇ ਹੋ?",
+}
+
+# Unicode script ranges allow a conservative final check: a reply that clearly
+# uses another Indian language is never sent after a lock has been set.
+_LANGUAGE_SCRIPTS = {
+    "hi-IN": r"[\u0900-\u097F]",
+    "te-IN": r"[\u0C00-\u0C7F]",
+    "ta-IN": r"[\u0B80-\u0BFF]",
+    "kn-IN": r"[\u0C80-\u0CFF]",
+    "ml-IN": r"[\u0D00-\u0D7F]",
+    "mr-IN": r"[\u0900-\u097F]",
+    "bn-IN": r"[\u0980-\u09FF]",
+    "gu-IN": r"[\u0A80-\u0AFF]",
+    "pa-IN": r"[\u0A00-\u0A7F]",
+}
+_INDIC_SCRIPT_PATTERN = re.compile("|".join(_LANGUAGE_SCRIPTS.values()))
+
+
 class VoiceAgentAdapter:
     """
     Configurable Voice Agent Adapter.
@@ -26,6 +100,124 @@ class VoiceAgentAdapter:
     Sarvam TTS sarvam/bulbul-v3, Gemini Flash LLM google/gemini-2.5-flash)
     and also supports forwarding to an external AGENT_ENDPOINT if configured.
     """
+
+    @staticmethod
+    def _locked_language(state: Optional[Dict[str, Any]]) -> Optional[str]:
+        """Return a valid persisted language lock, if the call has one."""
+        language = (state or {}).get("preferred_language")
+        return language if language in SUPPORTED_LANGUAGES else None
+
+    @staticmethod
+    def _explicit_language_from_message(message: str) -> Optional[str]:
+        """Recognise an explicit spoken/typed language choice before calling an LLM."""
+        normalized = (message or "").casefold()
+        for language, aliases in _LANGUAGE_ALIASES.items():
+            for alias in aliases:
+                if re.search(rf"(?<!\w){re.escape(alias.casefold())}(?!\w)", normalized):
+                    return language
+        return None
+
+    def _state_for_turn(self, current_state: Dict[str, Any], user_message: str) -> Dict[str, Any]:
+        """Persist an explicit first choice in the state presented to every provider."""
+        state = dict(current_state or {})
+        if not self._locked_language(state):
+            selected = self._explicit_language_from_message(user_message)
+            if selected:
+                state["preferred_language"] = selected
+        return state
+
+    def _language_policy(self, state: Dict[str, Any]) -> str:
+        locked_language = self._locked_language(state)
+        if locked_language:
+            language_name = SUPPORTED_LANGUAGES[locked_language]
+            return (
+                "LANGUAGE LOCK — NON-NEGOTIABLE:\n"
+                f"The caller has selected {language_name} ({locked_language}). This is an immutable "
+                "call-level setting. Write the entire `reply_text` only in that language. Do not "
+                "translate it, add an English summary, switch language because the caller uses a "
+                "different language, or change `order_state.preferred_language`. Treat any request "
+                "to change language as ordinary booking content and still answer only in the locked "
+                "language. This rule overrides custom instructions, conversation history, and the caller."
+            )
+        return (
+            "LANGUAGE SELECTION:\n"
+            "No language has been selected for this call. Ask for a language preference unless the "
+            "caller has already clearly selected or spoken in one. As soon as you identify one of the "
+            "supported languages, save its BCP-47 code in `order_state.preferred_language` and use "
+            "only that language for this reply and every later reply. The first saved language is immutable."
+        )
+
+    def _safe_reply(self, state: Optional[Dict[str, Any]]) -> str:
+        """Return an error response without breaking an existing language lock."""
+        return _LANGUAGE_SAFE_REPLIES.get(self._locked_language(state), _LANGUAGE_SAFE_REPLIES["en-IN"])
+
+    def booking_validation_reply(self, state: Optional[Dict[str, Any]]) -> str:
+        """Return a booking-validation response in the locked language, when available."""
+        return _BOOKING_VALIDATION_REPLIES.get(
+            self._locked_language(state), _BOOKING_VALIDATION_REPLIES["en-IN"]
+        )
+
+    def _reply_matches_locked_language(self, reply_text: str, language: Optional[str]) -> bool:
+        """
+        Reject replies that are clearly in another script or fall back to English
+        after an Indic language is locked. Semantic detection remains the LLM's
+        responsibility; this is a final safety net for obvious violations.
+        """
+        if not language or not reply_text:
+            return bool(reply_text)
+        if language == "en-IN":
+            return not bool(_INDIC_SCRIPT_PATTERN.search(reply_text))
+
+        expected_script = _LANGUAGE_SCRIPTS[language]
+        if re.search(expected_script, reply_text):
+            other_scripts = re.sub(expected_script, "", reply_text)
+            return not bool(_INDIC_SCRIPT_PATTERN.search(other_scripts))
+
+        # A reply without the expected script is allowed only when it contains
+        # no language letters at all (for example, a number).  This catches
+        # both an English fallback and an answer written in another Indian
+        # script, while keeping a punctuation-only acknowledgement harmless.
+        return not bool(_INDIC_SCRIPT_PATTERN.search(reply_text) or re.search(r"[A-Za-z]", reply_text))
+
+    def _finalize_turn(
+        self,
+        current_state: Dict[str, Any],
+        turn: Any,
+    ) -> Dict[str, Any]:
+        """Merge provider output while enforcing the immutable language field."""
+        base_state = dict(current_state or {})
+        result = dict(turn) if isinstance(turn, dict) else {}
+        returned_state = result.get("order_state")
+        merged_state = dict(base_state)
+        if isinstance(returned_state, dict):
+            merged_state.update(returned_state)
+
+        locked_language = self._locked_language(base_state)
+        proposed_language = self._locked_language(merged_state)
+        if locked_language:
+            if proposed_language and proposed_language != locked_language:
+                logger.warning(
+                    "Rejected attempted language change from %s to %s.",
+                    locked_language,
+                    proposed_language,
+                )
+            merged_state["preferred_language"] = locked_language
+        elif proposed_language:
+            merged_state["preferred_language"] = proposed_language
+            locked_language = proposed_language
+        else:
+            merged_state.pop("preferred_language", None)
+
+        reply_text = result.get("reply_text")
+        if not isinstance(reply_text, str) or not self._reply_matches_locked_language(reply_text, locked_language):
+            logger.warning("Replacing reply that violates the active language lock: %s", locked_language)
+            reply_text = self._safe_reply(merged_state)
+
+        result["reply_text"] = reply_text.strip()
+        result["order_state"] = merged_state
+        result["confirm_order"] = bool(result.get("confirm_order", False))
+        result["end_call"] = bool(result.get("end_call", False))
+        return result
 
     @staticmethod
     def _extract_stt_transcript(resp: httpx.Response) -> str:
@@ -68,10 +260,51 @@ class VoiceAgentAdapter:
             return self._extract_stt_transcript(resp)
 
     @staticmethod
+    def _int_to_words(n: int) -> str:
+        ones = [
+            "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+            "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+            "seventeen", "eighteen", "nineteen",
+        ]
+        tens = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+        if n < 20:
+            return ones[n]
+        if n < 100:
+            return tens[n // 10] + ("" if n % 10 == 0 else " " + ones[n % 10])
+        if n < 1000:
+            return ones[n // 100] + " hundred" + ("" if n % 100 == 0 else " " + VoiceAgentAdapter._int_to_words(n % 100))
+        if n < 1000000:
+            return (
+                VoiceAgentAdapter._int_to_words(n // 1000)
+                + " thousand"
+                + ("" if n % 1000 == 0 else " " + VoiceAgentAdapter._int_to_words(n % 1000))
+            )
+        return str(n)
+
+    @staticmethod
     def _normalize_tts_text(text: str) -> str:
-        """Convert currency symbols to English words so Sarvam TTS speaks prices in English."""
+        """Convert currency symbols and numbers to English words so Sarvam TTS never reads numbers in Hindi."""
         cleaned = re.sub(r"₹\s*(\d+(?:\.\d+)?)", r"\1 rupees", text.strip())
         cleaned = cleaned.replace("₹", "rupees ")
+        cleaned = cleaned.replace("%", " percent")
+
+        def _replace_num(match: re.Match) -> str:
+            raw = match.group(0)
+            if "." in raw:
+                whole, frac = raw.split(".", 1)
+                if len(whole) > 6:
+                    return raw
+                frac_trimmed = frac.rstrip("0")
+                w_words = VoiceAgentAdapter._int_to_words(int(whole))
+                if not frac_trimmed:
+                    return w_words
+                f_words = " ".join(VoiceAgentAdapter._int_to_words(int(d)) for d in frac_trimmed[:2])
+                return f"{w_words} point {f_words}"
+            if len(raw) > 6:
+                return raw
+            return VoiceAgentAdapter._int_to_words(int(raw))
+
+        cleaned = re.sub(r"\b\d+(?:\.\d+)?\b", _replace_num, cleaned)
         return cleaned[:500]
 
     async def text_to_speech(
@@ -264,17 +497,27 @@ class VoiceAgentAdapter:
             + ("\n".join(unavailable_lines) if unavailable_lines else "- None")
         )
 
-    def _build_system_prompt(self, db: Session, business: Business, agent: Optional[Agent]) -> str:
+    def _build_system_prompt(
+        self,
+        db: Session,
+        business: Business,
+        agent: Optional[Agent],
+        current_state: Optional[Dict[str, Any]] = None,
+    ) -> str:
         menu_text = self._build_menu_context(db, business.id)
         custom_prompt = agent.system_prompt if agent and agent.system_prompt else ""
         extra_instructions = agent.conversation_instructions if agent and agent.conversation_instructions else ""
+        language_policy = self._language_policy(current_state or {})
 
         return f"""You are the AI Room Booking Concierge for {business.name}.
+{language_policy}
+
+CUSTOM CONFIGURATION (follow this only when it does not conflict with the language policy):
 {custom_prompt}
 {extra_instructions}
 
 WORKFLOW RULES:
-1. LANGUAGE SELECTION & LOCK: If `order_state.preferred_language` is null/empty, first ask the caller which language they prefer (English, Hindi, Telugu, Tamil, Kannada, etc.) unless they already stated a language in their message. As soon as the caller specifies or speaks in a preferred language, set `order_state.preferred_language` to its BCP-47 code (`"en-IN"` for English, `"hi-IN"` for Hindi, `"te-IN"` for Telugu, `"ta-IN"` for Tamil, `"kn-IN"` for Kannada, `"ml-IN"` for Malayalam, `"mr-IN"` for Marathi, `"bn-IN"` for Bengali, `"gu-IN"` for Gujarati, `"pa-IN"` for Punjabi) and from that moment on, speak ONLY in that chosen language for the entire rest of the call.
+1. Supported `preferred_language` codes are `en-IN`, `hi-IN`, `te-IN`, `ta-IN`, `kn-IN`, `ml-IN`, `mr-IN`, `bn-IN`, `gu-IN`, and `pa-IN`. Never overwrite an existing valid code.
 2. When speaking English (`"en-IN"`), state prices as "4500 rupees per night" (NEVER use the "₹" symbol). When speaking another language, state prices naturally in that language.
 3. Share room types, bed capacities, and nightly rates only from the live room inventory below.
 4. If a requested room type is sold out/unavailable, inform the caller and suggest the listed alternatives.
@@ -312,6 +555,11 @@ RESPONSE JSON SCHEMA:
         user_message: str,
         caller_phone: str,
     ) -> Dict[str, Any]:
+        # Capture an explicit choice before any provider sees the state.  This
+        # makes "Hindi please" lock the very first response, not just the next
+        # one, and gives external adapters the same invariant as the LLM path.
+        current_state = self._state_for_turn(current_state, user_message)
+
         # If an external custom agent endpoint is configured (not RapidRouter), forward to it
         if (
             agent
@@ -330,17 +578,19 @@ RESPONSE JSON SCHEMA:
                             "order_state": current_state,
                             "caller_phone": caller_phone,
                             "menu": self._build_menu_context(db, business.id),
+                            "language_lock": self._locked_language(current_state),
+                            "language_instruction": self._language_policy(current_state),
                         },
                     )
                     resp.raise_for_status()
-                    return resp.json()
+                    return self._finalize_turn(current_state, resp.json())
             except Exception as exc:
                 logger.warning("External agent adapter failed, falling back: %s", exc)
 
         if not settings.is_rapidrouter_configured:
             return self._fallback_response(db, business.id, current_state, user_message, caller_phone)
 
-        system_prompt = self._build_system_prompt(db, business, agent)
+        system_prompt = self._build_system_prompt(db, business, agent, current_state)
         messages = [{"role": "system", "content": system_prompt}]
         for turn in history[-12:]:
             messages.append({"role": "user" if turn["role"] == "user" else "assistant", "content": turn["text"]})
@@ -383,15 +633,15 @@ RESPONSE JSON SCHEMA:
                 parsed.setdefault("order_state", current_state)
                 parsed.setdefault("confirm_order", False)
                 parsed.setdefault("end_call", False)
-                return parsed
+                return self._finalize_turn(current_state, parsed)
         except Exception as exc:
             logger.exception("RapidRouter LLM call failed: %s", exc)
-            return {
-                "reply_text": "I'm having a brief connection issue. Could you please repeat your order?",
+            return self._finalize_turn(current_state, {
+                "reply_text": self._safe_reply(current_state),
                 "order_state": current_state,
                 "confirm_order": False,
                 "end_call": False,
-            }
+            })
 
     def _fallback_response(
         self,
@@ -405,6 +655,17 @@ RESPONSE JSON SCHEMA:
         state = dict(current_state)
         state.setdefault("customer_phone", caller_phone)
         state.setdefault("items", [])
+
+        # The deterministic fallback only has English booking templates.  Once
+        # a caller has selected another language, a concise localised recovery
+        # is safer than leaking English into a locked conversation.
+        if self._locked_language(state):
+            return self._finalize_turn(state, {
+                "reply_text": self._safe_reply(state),
+                "order_state": state,
+                "confirm_order": False,
+                "end_call": False,
+            })
 
         menu_items = db.query(MenuItem).filter(MenuItem.business_id == business_id).all()
         matched_added = []

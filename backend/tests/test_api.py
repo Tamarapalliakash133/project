@@ -289,3 +289,73 @@ def test_vad_endpointing():
             emitted = res
     assert emitted is not None
     assert len(emitted) > len(voiced_chunk)
+
+
+def test_vad_can_confirm_fast_barge_in_without_losing_its_settings():
+    import struct
+    from services.audio_handler import VoiceActivityDetector
+
+    # Three 20 ms voiced frames meet the 60 ms barge-in threshold. This is
+    # deliberately faster than normal endpointing, so TTS can be interrupted.
+    vad = VoiceActivityDetector(
+        sample_rate=8000,
+        speech_threshold=450,
+        min_speech_ms=60,
+        endpoint_silence_ms=550,
+        pre_roll_ms=0,
+    )
+    voiced_20ms = struct.pack("<160h", *([1200] * 160))
+    vad.process_chunk(voiced_20ms)
+    assert vad.speech_started is False
+    vad.process_chunk(voiced_20ms)
+    assert vad.speech_started is False
+    vad.process_chunk(voiced_20ms)
+    assert vad.speech_started is True
+
+    # A new media rate preserves the configured 60 ms / 550 ms timings rather
+    # than reverting to the detector defaults.
+    vad.set_sample_rate(16000)
+    assert vad.speech_started is False
+    assert vad.min_speech_bytes == 1920
+    assert vad.endpoint_silence_bytes == 17600
+
+
+def test_tts_number_normalization_to_english_words():
+    from services.voice_agent import VoiceAgentAdapter
+
+    out = VoiceAgentAdapter._normalize_tts_text("Deluxe King Room is ₹4500 with 5% tax, total 4725.50 rupees.")
+    assert "four thousand five hundred rupees" in out
+    assert "five percent" in out
+    assert "four thousand seven hundred twenty five point five rupees" in out
+    assert "₹" not in out
+
+
+def test_selected_language_is_an_immutable_response_lock():
+    from services.voice_agent import VoiceAgentAdapter
+
+    adapter = VoiceAgentAdapter()
+    state = adapter._state_for_turn({"items": []}, "Please speak in Hindi")
+    assert state["preferred_language"] == "hi-IN"
+
+    # Even if a provider tries to switch the code and answers in English, the
+    # persisted language wins and the visible reply is replaced safely.
+    turn = adapter._finalize_turn(
+        state,
+        {
+            "reply_text": "I can help you in English.",
+            "order_state": {"preferred_language": "en-IN"},
+            "confirm_order": False,
+            "end_call": False,
+        },
+    )
+    assert turn["order_state"]["preferred_language"] == "hi-IN"
+    assert turn["reply_text"] != "I can help you in English."
+    assert "कृपया" in turn["reply_text"]
+
+    # A reply in a different Indic script is also rejected instead of leaking
+    # into the conversation after the lock has been established.
+    telugu_turn = adapter._finalize_turn(
+        {"preferred_language": "te-IN"},
+        {"reply_text": "माफ़ कीजिए, मैं आपकी सहायता कर सकता हूँ।"},
+    )
+    assert "దయచేసి" in telugu_turn["reply_text"]

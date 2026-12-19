@@ -1,4 +1,5 @@
 import json
+import logging
 import uuid
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException
@@ -21,6 +22,7 @@ from services.order_service import create_order_idempotent, serialize_order
 from services.voice_agent import voice_agent
 from websocket.dashboard import dashboard_ws_manager
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/agents", tags=["Voice Agents"])
 
 
@@ -216,7 +218,8 @@ async def test_agent(
                     "new_order", serialize_order(order), business_id=business.id
                 )
         except ValueError as exc:
-            reply_text = f"Before confirming: {exc} What would you like instead?"
+            logger.warning("Booking validation failed for test session %s: %s", session_id, exc)
+            reply_text = voice_agent.booking_validation_reply(new_state)
             end_call = False
             history[-1]["text"] = reply_text
 

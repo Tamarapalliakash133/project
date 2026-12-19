@@ -128,18 +128,30 @@ class VoiceActivityDetector:
         max_utterance_ms: int = 10000,
     ) -> None:
         self.sample_rate = sample_rate
-        self.bytes_per_ms = (sample_rate * 2) / 1000.0
         self.speech_threshold = speech_threshold
-        self.min_speech_bytes = int(min_speech_ms * self.bytes_per_ms)
-        self.endpoint_silence_bytes = int(endpoint_silence_ms * self.bytes_per_ms)
-        self.pre_roll_bytes = int(pre_roll_ms * self.bytes_per_ms)
-        self.max_utterance_bytes = int(max_utterance_ms * self.bytes_per_ms)
+        self.min_speech_ms = min_speech_ms
+        self.endpoint_silence_ms = endpoint_silence_ms
+        self.pre_roll_ms = pre_roll_ms
+        self.max_utterance_ms = max_utterance_ms
+        self._recalculate_timing()
 
         self.in_speech = False
         self.speech_bytes_count = 0
         self.silence_bytes_count = 0
         self.pre_roll = bytearray()
         self.utterance = bytearray()
+
+    def _recalculate_timing(self) -> None:
+        self.bytes_per_ms = (self.sample_rate * 2) / 1000.0
+        self.min_speech_bytes = int(self.min_speech_ms * self.bytes_per_ms)
+        self.endpoint_silence_bytes = int(self.endpoint_silence_ms * self.bytes_per_ms)
+        self.pre_roll_bytes = int(self.pre_roll_ms * self.bytes_per_ms)
+        self.max_utterance_bytes = int(self.max_utterance_ms * self.bytes_per_ms)
+
+    @property
+    def speech_started(self) -> bool:
+        """Whether the configured minimum duration of active speech was reached."""
+        return self.in_speech
 
     def reset(self) -> None:
         self.in_speech = False
@@ -151,11 +163,10 @@ class VoiceActivityDetector:
     def set_sample_rate(self, sample_rate: int) -> None:
         if sample_rate != self.sample_rate and sample_rate > 0:
             self.sample_rate = sample_rate
-            self.bytes_per_ms = (sample_rate * 2) / 1000.0
-            self.min_speech_bytes = int(200 * self.bytes_per_ms)
-            self.endpoint_silence_bytes = int(700 * self.bytes_per_ms)
-            self.pre_roll_bytes = int(300 * self.bytes_per_ms)
-            self.max_utterance_bytes = int(10000 * self.bytes_per_ms)
+            self._recalculate_timing()
+            # Buffered audio belongs to the old rate and cannot safely be
+            # appended to audio arriving at the new rate.
+            self.reset()
 
     def process_chunk(self, pcm_chunk: bytes) -> Optional[bytes]:
         """
