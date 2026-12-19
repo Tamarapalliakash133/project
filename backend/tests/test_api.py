@@ -192,3 +192,44 @@ def test_audio_conversion_to_exotel_pcm():
     assert len(pcm) % 2 == 0
     chunks = chunk_pcm(pcm, chunk_size=3200)
     assert len(chunks) == 3
+
+    # Invalid/empty payloads must safely return empty PCM without crashing
+    assert convert_audio_to_exotel_pcm(b"", target_sample_rate=8000) == b""
+    assert convert_audio_to_exotel_pcm(b'{"error":"bad"}', target_sample_rate=8000) == b""
+
+
+def test_tts_json_base64_and_invalid_extraction():
+    import base64
+    import io
+    import wave
+    import httpx
+    from services.voice_agent import VoiceAgentAdapter
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(8000)
+        wf.writeframes(b"\x01\x00" * 400)
+    wav_bytes = buf.getvalue()
+    b64_wav = base64.b64encode(wav_bytes).decode("ascii")
+
+    # Sarvam JSON format: {"audios": ["<base64>"]}
+    json_resp = httpx.Response(
+        200,
+        headers={"content-type": "application/json"},
+        json={"request_id": "req-1", "audios": [b64_wav]},
+    )
+    assert VoiceAgentAdapter._extract_tts_audio_bytes(json_resp) == wav_bytes
+
+    # Invalid base64 returns None safely
+    bad_b64_resp = httpx.Response(
+        200,
+        headers={"content-type": "application/json"},
+        json={"audios": ["not_valid_base64!!!"]},
+    )
+    assert VoiceAgentAdapter._extract_tts_audio_bytes(bad_b64_resp) is None
+
+    # Empty body returns None safely
+    empty_resp = httpx.Response(200, headers={"content-type": "audio/wav"}, content=b"")
+    assert VoiceAgentAdapter._extract_tts_audio_bytes(empty_resp) is None

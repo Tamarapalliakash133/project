@@ -75,12 +75,71 @@ class VoiceAgentAdapter:
                 if resp.status_code >= 400:
                     logger.warning("RapidRouter Sarvam TTS error %s: %s", resp.status_code, resp.text)
                 resp.raise_for_status()
-                file_name = f"{uuid.uuid4().hex}.mp3"
-                (AUDIO_DIR / file_name).write_bytes(resp.content)
+                audio_bytes = self._extract_tts_audio_bytes(resp)
+                if not audio_bytes:
+                    return None
+                ext = "wav" if audio_bytes[:4] == b"RIFF" else "mp3"
+                file_name = f"{uuid.uuid4().hex}.{ext}"
+                (AUDIO_DIR / file_name).write_bytes(audio_bytes)
                 return f"/static/audio/{file_name}"
         except Exception as exc:
             logger.warning("RapidRouter Sarvam TTS failed: %s", exc)
             return None
+
+    @staticmethod
+    def _extract_tts_audio_bytes(resp: httpx.Response) -> Optional[bytes]:
+        """
+        Inspect TTS HTTP response (status, content-type, JSON/Base64 vs binary)
+        and return validated audio bytes or None.
+        """
+        content_type = (resp.headers.get("content-type") or "").lower()
+        raw = resp.content or b""
+        logger.info(
+            "TTS response: status=%s, content_type=%s, raw_bytes=%d",
+            resp.status_code,
+            content_type,
+            len(raw),
+        )
+        if not raw:
+            logger.warning("TTS response body is empty.")
+            return None
+
+        if "application/json" in content_type or raw.lstrip().startswith(b"{"):
+            try:
+                payload = resp.json()
+            except Exception as exc:
+                logger.error("Failed to parse JSON TTS response: %s", exc)
+                return None
+
+            b64_audio = None
+            field_found = None
+            if isinstance(payload.get("audios"), list) and payload["audios"]:
+                b64_audio = payload["audios"][0]
+                field_found = "audios[0]"
+            elif isinstance(payload.get("audio"), str) and payload["audio"]:
+                b64_audio = payload["audio"]
+                field_found = "audio"
+            elif isinstance(payload.get("data"), str) and payload["data"]:
+                b64_audio = payload["data"]
+                field_found = "data"
+
+            logger.info("TTS JSON audio field=%s", field_found or "missing")
+            if not b64_audio or not isinstance(b64_audio, str):
+                logger.warning("TTS JSON response missing valid audio field. Keys=%s", list(payload.keys()))
+                return None
+
+            if "," in b64_audio and b64_audio.startswith("data:"):
+                b64_audio = b64_audio.split(",", 1)[1]
+
+            try:
+                decoded = base64.b64decode(b64_audio, validate=True)
+                logger.info("Decoded Base64 TTS audio: %d bytes", len(decoded))
+                return decoded if decoded else None
+            except Exception as exc:
+                logger.error("Invalid Base64 in TTS JSON field %s: %s", field_found, exc)
+                return None
+
+        return raw
 
     async def text_to_speech_bytes(self, text: str, voice: Optional[str] = None) -> Optional[bytes]:
         cleaned = text.strip()[:500]
@@ -108,7 +167,7 @@ class VoiceAgentAdapter:
                 if resp.status_code >= 400:
                     logger.warning("RapidRouter TTS bytes error %s: %s", resp.status_code, resp.text)
                 resp.raise_for_status()
-                return resp.content
+                return self._extract_tts_audio_bytes(resp)
         except Exception as exc:
             logger.warning("RapidRouter TTS bytes failed: %s", exc)
             return None

@@ -2,11 +2,26 @@ import base64
 import io
 import logging
 import wave
-from typing import List
+from typing import List, Optional
 
 import av
 
 logger = logging.getLogger(__name__)
+
+
+def detect_audio_format(audio_bytes: bytes) -> Optional[str]:
+    """Detect audio container format from magic bytes."""
+    if len(audio_bytes) < 4:
+        return None
+    if audio_bytes[:4] == b"RIFF" and audio_bytes[8:12] == b"WAVE":
+        return "wav"
+    if audio_bytes[:3] == b"ID3" or (audio_bytes[0] == 0xFF and (audio_bytes[1] & 0xE0) == 0xE0):
+        return "mp3"
+    if audio_bytes[:4] == b"OggS":
+        return "ogg"
+    if audio_bytes[:4] == b"fLaC":
+        return "flac"
+    return None
 
 
 def decode_exotel_media(base64_payload: str) -> bytes:
@@ -32,15 +47,25 @@ def pcm16_to_wav(pcm_bytes: bytes, sample_rate: int = 8000) -> bytes:
 
 def convert_audio_to_exotel_pcm(audio_bytes: bytes, target_sample_rate: int = 8000) -> bytes:
     """
-    Convert TTS output (WAV, MP3, OGG, etc.) into raw mono, signed 16-bit
-    little-endian PCM at target_sample_rate (default 8000 Hz) with NO headers.
-    Uses PyAV so it works on Python 3.11 through 3.14+ without audioop.
+    Validate audio container/codec and convert TTS output (WAV, MP3, OGG, FLAC)
+    into raw mono, signed 16-bit little-endian PCM at target_sample_rate (default 8000 Hz)
+    with NO container headers.
     """
     if not audio_bytes:
+        logger.warning("TTS audio buffer is empty; skipping PCM conversion.")
+        return b""
+
+    fmt = detect_audio_format(audio_bytes)
+    if not fmt:
+        logger.error(
+            "Unsupported or invalid TTS audio format (len=%d, head=%s).",
+            len(audio_bytes),
+            audio_bytes[:16].hex(),
+        )
         return b""
 
     try:
-        container = av.open(io.BytesIO(audio_bytes))
+        container = av.open(io.BytesIO(audio_bytes), format=fmt)
         resampler = av.AudioResampler(
             format="s16",
             layout="mono",
@@ -56,9 +81,10 @@ def convert_audio_to_exotel_pcm(audio_bytes: bytes, target_sample_rate: int = 80
         pcm = b"".join(pcm_chunks)
         if len(pcm) % 2 != 0:
             pcm = pcm[:-1]
+        logger.info("Decoded %s (%d bytes) -> PCM (%d bytes at %dHz).", fmt, len(audio_bytes), len(pcm), target_sample_rate)
         return pcm
     except Exception as exc:
-        logger.error("Failed to decode TTS audio to PCM: %s", exc)
+        logger.error("Failed to decode %s TTS audio (%d bytes) to PCM: %s", fmt, len(audio_bytes), exc)
         return b""
 
 
