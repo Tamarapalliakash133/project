@@ -323,8 +323,13 @@ RESPONSE JSON SCHEMA:
             async with httpx.AsyncClient(timeout=30.0) as client:
                 resp = await client.post(url, headers=headers, json=body)
                 resp.raise_for_status()
-                data = resp.json()
-                raw_text = (data["choices"][0]["message"]["content"] or "").strip()
+                payload = resp.json()
+                target = (
+                    payload["data"]
+                    if isinstance(payload.get("data"), dict) and "choices" in payload["data"]
+                    else payload
+                )
+                raw_text = (target["choices"][0]["message"]["content"] or "").strip()
                 if raw_text.startswith("```"):
                     raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.S)
                 parsed = json.loads(raw_text)

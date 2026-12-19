@@ -1,7 +1,9 @@
 import json
 import logging
+import time
 import uuid
 from datetime import datetime, timezone
+from typing import Tuple
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from database.connection import SessionLocal
@@ -14,6 +16,7 @@ from services.audio_handler import (
     convert_audio_to_exotel_pcm,
     decode_exotel_media,
     encode_exotel_media,
+    has_speech,
     pcm16_to_wav,
 )
 from services.order_service import create_order_idempotent, serialize_order
@@ -30,12 +33,16 @@ async def _send_tts_to_exotel(
     tts_bytes: bytes,
     target_sample_rate: int,
     sequence_number: int,
-) -> int:
-    """Convert TTS audio to raw Exotel PCM (mono 16-bit LE) and stream in 200ms chunks."""
+) -> Tuple[int, float]:
+    """
+    Convert TTS audio to raw Exotel PCM (mono 16-bit LE) and stream in 200ms chunks.
+    Returns (updated_sequence_number, audio_duration_seconds).
+    """
     pcm_bytes = convert_audio_to_exotel_pcm(tts_bytes, target_sample_rate=target_sample_rate)
     if not pcm_bytes:
-        return sequence_number
+        return sequence_number, 0.0
 
+    duration_secs = len(pcm_bytes) / float(target_sample_rate * 2)
     chunk_size = int(target_sample_rate * 2 * 0.2)  # 200ms of 16-bit mono PCM (3200 bytes at 8kHz)
     for frame in chunk_pcm(pcm_bytes, chunk_size=chunk_size):
         sequence_number += 1
@@ -59,7 +66,7 @@ async def _send_tts_to_exotel(
             }
         )
     )
-    return sequence_number
+    return sequence_number, duration_secs
 
 
 @router.websocket("/exotel/media")
@@ -78,6 +85,7 @@ async def exotel_media_websocket(websocket: WebSocket):
     call_db_id = None
     target_sample_rate = 8000
     outbound_seq = 0
+    ignore_audio_until = 0.0
     pcm_buffer = bytearray()
     history = []
     order_state = {"items": []}
@@ -164,22 +172,33 @@ async def exotel_media_websocket(websocket: WebSocket):
                         greeting, voice=agent.voice if agent else None
                     )
                     if tts_bytes:
-                        outbound_seq = await _send_tts_to_exotel(
+                        outbound_seq, dur = await _send_tts_to_exotel(
                             websocket, stream_sid, tts_bytes, target_sample_rate, outbound_seq
                         )
+                        ignore_audio_until = time.monotonic() + dur + 0.35
                 finally:
                     db.close()
 
+            elif event == "mark":
+                # Exotel finished playing a TTS segment; clear any echo captured during playback
+                pcm_buffer.clear()
+
             elif event == "media":
+                if time.monotonic() < ignore_audio_until:
+                    continue
+
                 media_obj = msg.get("media") or {}
                 payload_b64 = media_obj.get("payload")
                 if payload_b64:
                     pcm_buffer.extend(decode_exotel_media(payload_b64))
 
-                # Process utterance every ~3 seconds (target_sample_rate * 2 bytes/sample * 3s)
-                if len(pcm_buffer) >= target_sample_rate * 2 * 3:
-                    wav_bytes = pcm16_to_wav(bytes(pcm_buffer), sample_rate=target_sample_rate)
+                # Process utterance every ~2.5 seconds (target_sample_rate * 2 bytes/sample * 2.5s)
+                if len(pcm_buffer) >= int(target_sample_rate * 2 * 2.5):
+                    raw_pcm = bytes(pcm_buffer)
                     pcm_buffer.clear()
+                    if not has_speech(raw_pcm):
+                        continue
+                    wav_bytes = pcm16_to_wav(raw_pcm, sample_rate=target_sample_rate)
 
                     db = SessionLocal()
                     try:
@@ -248,9 +267,10 @@ async def exotel_media_websocket(websocket: WebSocket):
                                 reply_text, voice=agent.voice if agent else None
                             )
                             if tts_bytes:
-                                outbound_seq = await _send_tts_to_exotel(
+                                outbound_seq, dur = await _send_tts_to_exotel(
                                     websocket, stream_sid, tts_bytes, target_sample_rate, outbound_seq
                                 )
+                                ignore_audio_until = time.monotonic() + dur + 0.35
                     except Exception as exc:
                         logger.warning("Exotel media processing error: %s", exc)
                     finally:

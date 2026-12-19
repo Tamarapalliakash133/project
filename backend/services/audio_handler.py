@@ -1,6 +1,7 @@
 import base64
 import io
 import logging
+import struct
 import wave
 from typing import List, Optional
 
@@ -99,3 +100,13 @@ def chunk_pcm(pcm_bytes: bytes, chunk_size: int = 3200) -> List[bytes]:
     if chunk_size % 2 != 0:
         chunk_size -= 1
     return [pcm_bytes[i : i + chunk_size] for i in range(0, len(pcm_bytes), chunk_size)]
+
+
+def has_speech(pcm_bytes: bytes, min_avg_amp: int = 120) -> bool:
+    """Return True if raw 16-bit signed LE PCM contains voice energy above silence/noise."""
+    n_samples = len(pcm_bytes) // 2
+    if n_samples == 0:
+        return False
+    samples = struct.unpack(f"<{n_samples}h", pcm_bytes[: n_samples * 2])
+    avg_amp = sum(abs(s) for s in samples) / n_samples
+    return avg_amp >= min_avg_amp
