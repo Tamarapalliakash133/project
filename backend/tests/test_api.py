@@ -111,7 +111,7 @@ def test_voice_agent_workflow_and_call_history(client):
     assert "unavailable" in t1.json()["reply_text"].lower()
     sid = t1.json()["session_id"]
 
-    # Book available room + details + confirm
+    # The fallback booking flow collects one detail per turn.
     t2 = client.post(
         f"/api/v1/agents/{agent_id}/test",
         json={
@@ -120,13 +120,28 @@ def test_voice_agent_workflow_and_call_history(client):
         },
     )
     assert t2.status_code == 200
+    assert "how many nights" in t2.json()["reply_text"].lower()
 
     t3 = client.post(
         f"/api/v1/agents/{agent_id}/test",
-        json={"session_id": sid, "message": "Yes confirm the order"},
+        json={"session_id": sid, "message": "2 nights"},
     )
     assert t3.status_code == 200
-    assert t3.json()["order_created_id"] is not None
+    assert "how many guests" in t3.json()["reply_text"].lower()
+
+    t4 = client.post(
+        f"/api/v1/agents/{agent_id}/test",
+        json={"session_id": sid, "message": "2 guests"},
+    )
+    assert t4.status_code == 200
+    assert "confirm" in t4.json()["reply_text"].lower()
+
+    t5 = client.post(
+        f"/api/v1/agents/{agent_id}/test",
+        json={"session_id": sid, "message": "Yes confirm the order"},
+    )
+    assert t5.status_code == 200
+    assert t5.json()["order_created_id"] is not None
 
     calls = client.get("/api/v1/calls").json()
     assert calls["total"] >= 1

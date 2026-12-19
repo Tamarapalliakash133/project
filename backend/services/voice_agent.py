@@ -147,6 +147,21 @@ class VoiceAgentAdapter:
             "only that language for this reply and every later reply. The first saved language is immutable."
         )
 
+    @staticmethod
+    def _one_question_policy() -> str:
+        """The booking flow must collect one detail per caller turn."""
+        return (
+            "ONE-QUESTION BOOKING FLOW — NON-NEGOTIABLE:\n"
+            "Ask for exactly ONE missing booking detail in each reply, then stop and wait for the "
+            "caller to answer. Never combine questions or request two details in one sentence. For "
+            "example, do not ask for a room type and guest count together, or a name and check-in date "
+            "together. Record every detail the caller volunteers, but ask only the next missing detail. "
+            "Use this order: room type, check-in date, number of nights, guest count, guest name, then "
+            "a single confirmation question. Ask for a phone number only if no caller number is available. "
+            "A booking summary is allowed only after those details are collected; its confirmation must "
+            "still be the only question in that reply."
+        )
+
     def _safe_reply(self, state: Optional[Dict[str, Any]]) -> str:
         """Return an error response without breaking an existing language lock."""
         return _LANGUAGE_SAFE_REPLIES.get(self._locked_language(state), _LANGUAGE_SAFE_REPLIES["en-IN"])
@@ -508,9 +523,11 @@ class VoiceAgentAdapter:
         custom_prompt = agent.system_prompt if agent and agent.system_prompt else ""
         extra_instructions = agent.conversation_instructions if agent and agent.conversation_instructions else ""
         language_policy = self._language_policy(current_state or {})
+        one_question_policy = self._one_question_policy()
 
         return f"""You are the AI Room Booking Concierge for {business.name}.
 {language_policy}
+{one_question_policy}
 
 CUSTOM CONFIGURATION (follow this only when it does not conflict with the language policy):
 {custom_prompt}
@@ -522,7 +539,7 @@ WORKFLOW RULES:
 3. Share room types, bed capacities, and nightly rates only from the live room inventory below.
 4. If a requested room type is sold out/unavailable, inform the caller and suggest the listed alternatives.
 5. GUEST CAPACITY & HUMAN-LIKE PERSUASION: Always check how many guests are staying. If the group size exceeds the room's bed capacity (for example, 4 guests asking for 1 room that only sleeps 2), warmly and honestly explain in the caller's chosen language that while a room is available, one room won't have enough beds for everyone to stay comfortably. Then persuasively suggest booking a Family Connecting Room / Garden Pool Villa or two rooms side-by-side.
-6. Collect: customer_name, customer_phone, room type and quantity (number of nights/rooms), check-in date and guest count (put this in delivery_address, e.g. "Check-in: 25 Dec, 4 guests"), and any special requests (notes).
+6. Store the details collected one at a time: customer_name, customer_phone, room type and quantity, check-in date, number_of_nights, guest_count, and any special requests. Keep `delivery_address` in the form "Check-in: 25 Dec, 4 guests".
 7. Read back the booking summary with nightly rate, number of nights, 5% tax, and total bill, then ask for confirmation.
 8. Never set confirm_order to true until the caller explicitly confirms the reservation.
 9. Keep spoken replies concise (under 3 sentences, no markdown).
@@ -537,6 +554,8 @@ RESPONSE JSON SCHEMA:
     "customer_name": "string or null",
     "customer_phone": "string or null",
     "delivery_address": "Check-in date and guest details or null",
+    "number_of_nights": "integer or null",
+    "guest_count": "integer or null",
     "notes": "string",
     "items": [{{"item_name": "Exact Room Type Name", "quantity": 1}}]
   }},
@@ -580,6 +599,7 @@ RESPONSE JSON SCHEMA:
                             "menu": self._build_menu_context(db, business.id),
                             "language_lock": self._locked_language(current_state),
                             "language_instruction": self._language_policy(current_state),
+                            "turn_instruction": self._one_question_policy(),
                         },
                     )
                     resp.raise_for_status()
@@ -643,6 +663,32 @@ RESPONSE JSON SCHEMA:
                 "end_call": False,
             })
 
+    @staticmethod
+    def _fallback_next_question(state: Dict[str, Any]) -> Optional[str]:
+        """Return exactly one next question for the deterministic booking path."""
+        if not state.get("items"):
+            return "Which room type would you like to book?"
+        if not state.get("check_in_date") and not str(state.get("delivery_address") or "").lower().startswith("check-in:"):
+            return "What is your check-in date?"
+        if not state.get("number_of_nights"):
+            return "How many nights will you be staying?"
+        if not state.get("guest_count"):
+            return "How many guests will be staying?"
+        if not state.get("customer_name"):
+            return "May I have your name?"
+        return None
+
+    @staticmethod
+    def _update_fallback_stay_details(state: Dict[str, Any]) -> None:
+        """Keep the order-service stay summary in sync with separately collected fields."""
+        check_in = state.get("check_in_date")
+        guests = state.get("guest_count")
+        if check_in:
+            summary = f"Check-in: {check_in}"
+            if guests:
+                summary += f", {guests} guests"
+            state["delivery_address"] = summary
+
     def _fallback_response(
         self,
         db: Session,
@@ -703,15 +749,31 @@ RESPONSE JSON SCHEMA:
 
         date_match = re.search(r"(?:check[- ]?in|date|on)\s+([a-zA-Z0-9 ,/-]{3,25})", msg)
         if date_match:
-            state["delivery_address"] = f"Check-in: {date_match.group(1).strip()}"
+            state["check_in_date"] = date_match.group(1).strip(" ,.-")
+
+        nights_match = re.search(r"\b(\d+)\s*(?:night|nights|day|days)\b", msg)
+        if nights_match:
+            state["number_of_nights"] = int(nights_match.group(1))
+
+        guest_match = re.search(r"\b(\d+)\s*(?:guest|guests|person|persons|people)\b", msg)
+        if guest_match:
+            state["guest_count"] = int(guest_match.group(1))
 
         name_match = re.search(r"(?:my name is|i am|this is)\s+([a-zA-Z ]{2,30})", user_message, re.I)
         if name_match:
             state["customer_name"] = name_match.group(1).strip().title()
 
+        self._update_fallback_stay_details(state)
+        next_question = self._fallback_next_question(state)
+
         if any(w in msg for w in ["confirm", "yes", "book", "go ahead"]) and state.get("items"):
-            state.setdefault("customer_name", "Guest")
-            state.setdefault("delivery_address", "Standard Check-in")
+            if next_question:
+                return {
+                    "reply_text": next_question,
+                    "order_state": state,
+                    "confirm_order": False,
+                    "end_call": False,
+                }
             return {
                 "reply_text": (
                     f"Thank you {state['customer_name']}! Your room reservation for {state['delivery_address']} "
@@ -723,20 +785,16 @@ RESPONSE JSON SCHEMA:
             }
 
         if matched_added:
+            next_question = self._fallback_next_question(state)
             return {
-                "reply_text": (
-                    f"Selected {', '.join(matched_added)}. Please share your name and check-in date, "
-                    "or say confirm to complete the booking."
-                ),
+                "reply_text": f"Selected {', '.join(matched_added)}. {next_question}",
                 "order_state": state,
                 "confirm_order": False,
                 "end_call": False,
             }
 
         return {
-            "reply_text": (
-                "Welcome! Ask about available rooms or say a room type like Deluxe King Room and your check-in date."
-            ),
+            "reply_text": next_question or "Would you like me to confirm this reservation?",
             "order_state": state,
             "confirm_order": False,
             "end_call": False,
